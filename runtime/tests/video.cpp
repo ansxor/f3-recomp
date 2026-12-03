@@ -9,10 +9,7 @@
 #include "renderer/game/video.hpp"
 #include "renderer/game/oracle.hpp"
 #include "sprites/sprite_system.hpp"
-#ifdef F3RT_GPU
-#include "renderer/gpu/video.hpp"
-#include <SDL3/SDL.h>
-#endif
+#include "f3rt_video_cxx/video.h"
 #include "runner.hpp"
 #include "support.hpp"
 #include <gtest/gtest.h>
@@ -531,7 +528,10 @@ public:
 #ifdef F3RT_GPU
         auto *gpu = render_at(options.border);
         if (!gpu) return std::nullopt;
-        gpu->render(frame, output);
+        f3rt::rust_video::GpuRenderRequest request;
+        request.sprites = f3rt::rust_video::SpriteList::Presented;
+        request.layer_mask = 511;
+        gpu->render(frame.inner(), rust::Slice<uint32_t>(output.data(), output.size()), request);
         return output;
 #else
         (void)frame;
@@ -541,23 +541,33 @@ public:
 
 private:
 #ifdef F3RT_GPU
-    f3rt::GpuVideo *render_at(unsigned border) {
+    f3rt::rust_video::GpuVideo *render_at(unsigned border) {
         if (m_failed) return nullptr;
         auto found = m_gpu.find(border);
-        if (found != m_gpu.end()) return found->second.get();
+        if (found != m_gpu.end()) return &*found->second;
         try {
-            if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
+            f3rt::rust_video::gpu_init_video();
             f3rt::GameVideoOptions options;
             options.border = border;
-            return (m_gpu[border] = std::make_unique<f3rt::GpuVideo>(nullptr, options, m_playfield,
-                                                                     m_sprites, false, false))
-                .get();
+            f3rt::rust_video::GameVideoOptions rust_options;
+            rust_options.scale = options.scale;
+            rust_options.border = options.border;
+            f3rt::rust_video::GpuGeometry geometry;
+            geometry.first_line = f3rt::geometry::FIRST_LINE;
+            geometry.height = f3rt::geometry::HEIGHT;
+            auto gpu = f3rt::rust_video::new_gpu_video(
+                0, rust_options, geometry,
+                rust::Slice<const uint8_t>(m_playfield.data(), m_playfield.size()),
+                rust::Slice<const uint8_t>(m_sprites.data(), m_sprites.size()), false, false,
+                f3rt::rust_video::VideoInterpolation::Off,
+                f3rt::rust_video::InterpolationFields::Geometry, 0);
+            return &*m_gpu.emplace(border, std::move(gpu)).first->second;
         } catch (const std::exception &) {
             m_failed = true;
             return nullptr;
         }
     }
-    std::map<unsigned, std::unique_ptr<f3rt::GpuVideo>> m_gpu;
+    std::map<unsigned, rust::Box<f3rt::rust_video::GpuVideo>> m_gpu;
     bool m_failed = false;
 #else
     void *render_at(unsigned) { return nullptr; }

@@ -222,6 +222,7 @@ dependencies = [
  "f3rt-machine",
  "f3rt-sprites",
  "f3rt-video",
+ "sdl3-sys",
 ]
 
 [[package]]

@@ -96,11 +96,27 @@ pub trait FrontendHost: Send + Sync {
     );
     fn game_boot(&self) -> Option<GameBoot>;
     fn create_oracle(&self, m: &Machine) -> Option<Box<dyn FrontendOracle + Send>>;
-    fn profile_configure(&self, out_path: &Path) -> Result<(), String> {
-        let _ = out_path;
+    /// One line per registered enhancement; the host owns the generated registry.
+    fn list_enhancements(&self) -> String {
+        "No game enhancements are registered by this host.\n".to_owned()
+    }
+    /// Opens the optional block-profile/entry-watch/indirect-log session for `m`'s ROMs.
+    fn profile_configure(
+        &self,
+        m: &Machine,
+        profile_out: &Path,
+        watch_log: &Path,
+        watch_entries: &[u32],
+        indirect_log: &Path,
+    ) -> Result<(), String> {
+        let _ = (m, profile_out, watch_log, watch_entries, indirect_log);
         Ok(())
     }
     fn profile_tick(&self) {}
+    /// Called once after each emulated frame completed.
+    fn profile_frame(&self, frame: u64) {
+        let _ = frame;
+    }
     fn profile_flush(&self) {}
 }
 
@@ -792,18 +808,21 @@ impl<'a> Emulator<'a> {
         Some(writer)
     }
 
-    fn verify_frame(&mut self) -> Result<(), String> {
+    fn verify_frame(&mut self, captured: Option<&SceneSnapshot>) -> Result<(), String> {
         let Some(oracle) = self.oracle.as_mut() else {
             return Ok(());
         };
         oracle.step(&mut self.machine);
         let frame = self.machine.frame;
-        let snapshot = self
-            .machine
-            .game_video
-            .as_ref()
-            .map(|video| video.scene_snapshot())
-            .ok_or_else(|| "Game video is not installed".to_owned())?;
+        let snapshot = match captured {
+            Some(scene) => scene,
+            None => self
+                .machine
+                .game_video
+                .as_ref()
+                .map(|video| video.scene_snapshot())
+                .ok_or_else(|| "Game video is not installed".to_owned())?,
+        };
         oracle.compare_composite(snapshot, &self.machine, frame)?;
         if self.video_diff_layers != 0 {
             oracle.compare_layers(&mut self.machine, frame, self.video_diff_layers)?;
@@ -845,7 +864,8 @@ impl<'a> Emulator<'a> {
         if !result? {
             return Err(format!("CPU halted at {}", self.machine.cpu.pc));
         }
-        self.verify_frame()?;
+        self.host.profile_frame(self.machine.frame);
+        self.verify_frame(writer.as_ref().and_then(|w| w.scene()))?;
         self.finish_frame(writer, scheduled)?;
         Ok(true)
     }
@@ -2794,7 +2814,7 @@ pub fn run_frontend(host: &dyn FrontendHost, args: &[String]) -> Result<(), Stri
         Parsed::Run(options) => *options,
     };
     if options.list_enhancements {
-        println!("No game enhancements are registered by this host.");
+        print!("{}", host.list_enhancements());
         return Ok(());
     }
     if options.rom_dir.as_os_str().is_empty() || options.dump_every == 0 {
@@ -2851,7 +2871,13 @@ pub fn run_frontend(host: &dyn FrontendHost, args: &[String]) -> Result<(), Stri
     )?;
 
     let mut machine = Machine::new(loaded.config)?;
-    host.profile_configure(&options.profile_out)?;
+    host.profile_configure(
+        &machine,
+        &options.profile_out,
+        &options.watch_log,
+        &options.watch_entries,
+        &options.indirect_log,
+    )?;
     host.register_generated(&mut machine)?;
     host.install_game_video(
         &mut machine,

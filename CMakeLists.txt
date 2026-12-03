@@ -15,9 +15,6 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-if(F3RT_SDL AND NOT F3RT_NETPLAY)
-    message(FATAL_ERROR "F3RT_SDL requires F3RT_NETPLAY: the SDL frontend drives netplay sessions")
-endif()
 if(BUILD_TESTING AND NOT F3RT_HOST_TOOLS)
     message(FATAL_ERROR "BUILD_TESTING requires F3RT_HOST_TOOLS: the tests link f3rt-runner")
 endif()
@@ -28,8 +25,11 @@ include(cmake/codegen.cmake)
 
 # One feature list: a second `corrosion_set_features` would replace this one.
 set(F3RT_ABI_FEATURES "")
-if(F3RT_SDL AND F3RT_GPU)
-    list(APPEND F3RT_ABI_FEATURES gpu)
+if(F3RT_SDL)
+    list(APPEND F3RT_ABI_FEATURES sdl)
+    if(F3RT_GPU)
+        list(APPEND F3RT_ABI_FEATURES gpu)
+    endif()
 endif()
 if(F3RT_TRACE_STACKED_SR)
     list(APPEND F3RT_ABI_FEATURES trace_stacked_sr)
@@ -77,6 +77,7 @@ set(F3RT_CORE_SOURCES
     runtime/renderer/game/video.cpp
     runtime/renderer/game/oracle.cpp
     runtime/renderer/game/bridge_video_host.cpp
+    runtime/frontend/bridge_frontend_host.cpp
     runtime/renderer/decode.cpp
     runtime/renderer/graphics_assets.cpp
     runtime/renderer/game/scene_snapshot.cpp
@@ -159,7 +160,7 @@ endif()
 
 find_package(Threads REQUIRED)
 target_link_libraries(f3rt
-    PUBLIC f3rt_abi f3rt_video_cxx f3rt_sprites_cxx f3rt_machine_cxx
+    PUBLIC f3rt_abi f3rt_video_cxx f3rt_sprites_cxx f3rt_machine_cxx f3rt_frontend_cxx
     PRIVATE Threads::Threads ZLIB::ZLIB cpp_yyjson::cpp_yyjson
 )
 # f3rt_video_cxx calls the ProbeHost adaptor defined in f3rt (bridge_video_host.cpp); record the
@@ -227,34 +228,28 @@ if(F3RT_HOST_TOOLS)
         target_compile_definitions(f3rt-runner PRIVATE F3RT_DEFAULT_ROM_DIR="${F3_ROM_DIR}")
     endif()
 
-    # `f3rt-tool motion` drives f3rt-gpu, which only exists with F3RT_SDL and F3RT_GPU. Without it the
-    # command is a stub, so f3rt-tool (and its mcp server) still builds, e.g. in the GPU-less CI job.
-    if(F3RT_SDL AND F3RT_GPU)
-        set(F3RT_TOOL_MOTION_SOURCE tools/commands/motion.cpp)
-    else()
-        set(F3RT_TOOL_MOTION_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/generated/tool_motion_stub.cpp")
-        file(WRITE "${F3RT_TOOL_MOTION_SOURCE}"
-            "#include \"commands.hpp\"\n"
-            "namespace f3rt::tool {\n"
-            "int cmd_motion(int, char **) {\n"
-            "    std::cerr << \"motion needs a build with F3RT_SDL=ON and F3RT_GPU=ON\\n\";\n"
-            "    return 2;\n"
-            "}\n"
-            "}\n")
+    set(F3RT_TOOL_NETPLAY_SOURCES "")
+    if(F3RT_NETPLAY)
+        set(F3RT_TOOL_NETPLAY_SOURCES
+            tools/commands/netplay.cpp
+            tools/commands/netplay_replay.cpp
+        )
     endif()
 
     add_executable(f3rt-tool
         tools/tool.cpp
         tools/commands/gameplay.cpp
-        "${F3RT_TOOL_MOTION_SOURCE}"
+        tools/commands/motion.cpp
         tools/commands/sprite_check.cpp
-        tools/commands/netplay.cpp
-        tools/commands/netplay_replay.cpp
         tools/commands/mcp.cpp
+        ${F3RT_TOOL_NETPLAY_SOURCES}
     )
     target_include_directories(f3rt-tool PRIVATE tools tools/commands)
     target_link_libraries(f3rt-tool PRIVATE f3rt f3rt-runner mcp::mcp ZLIB::ZLIB)
     target_compile_definitions(f3rt-tool PRIVATE F3RT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    if(F3RT_NETPLAY)
+        target_compile_definitions(f3rt-tool PRIVATE F3RT_NETPLAY=1)
+    endif()
     if(F3_ROM_DIR)
         target_compile_definitions(f3rt-tool PRIVATE F3RT_DEFAULT_ROM_DIR="${F3_ROM_DIR}")
     endif()
@@ -270,81 +265,44 @@ endif()
 
 # --- Frontend & GPU ---------------------------------------------------------
 
-add_library(f3rt-frontend STATIC
-    runtime/frontend/frame_slots.cpp
-    runtime/frontend/audio_pacer.cpp
-    runtime/frontend/fast_boot.cpp
-    runtime/frontend/config_file.cpp
-)
-target_include_directories(f3rt-frontend PUBLIC runtime runtime/frontend)
-target_link_libraries(f3rt-frontend PUBLIC f3rt)
-target_compile_options(f3rt-frontend PRIVATE -Wall -Wextra -Wpedantic)
-
-if(F3RT_SDL)
-    add_library(f3rt-ui STATIC
-        runtime/frontend/settings.cpp
-        runtime/frontend/ui.cpp
+if(F3_GENERATED_DIR)
+    add_executable(${F3_GAME_EXECUTABLE} runtime/frontend/frontend.cpp)
+    target_link_libraries(${F3_GAME_EXECUTABLE} PRIVATE f3rt f3_recompiled)
+    target_compile_definitions(${F3_GAME_EXECUTABLE} PRIVATE
+        F3RT_GAME=1
+        F3RT_DEFAULT_ROM_DIR="${F3_ROM_DIR}"
     )
-    target_include_directories(f3rt-ui PUBLIC runtime runtime/frontend)
-    target_link_libraries(f3rt-ui PUBLIC SDL3::SDL3 imgui::imgui f3rt-frontend)
+endif()
 
-    if(F3_GENERATED_DIR)
-        add_executable(${F3_GAME_EXECUTABLE} runtime/frontend/frontend.cpp)
-        target_link_libraries(${F3_GAME_EXECUTABLE} PRIVATE f3rt f3_recompiled f3rt-ui)
-        target_compile_definitions(${F3_GAME_EXECUTABLE} PRIVATE
-            F3RT_GAME=1
-            F3RT_DEFAULT_ROM_DIR="${F3_ROM_DIR}"
-        )
-    endif()
-
-    if(F3RT_GPU)
-        target_compile_definitions(f3rt-ui PRIVATE F3RT_GPU=1)
-
-        find_program(UV_EXECUTABLE NAMES uv REQUIRED)
-        set(VIDEO_SHADER_RS "${CMAKE_CURRENT_BINARY_DIR}/generated/video_shaders.rs")
-        add_custom_command(
-            OUTPUT "${VIDEO_SHADER_RS}"
-            COMMAND "${UV_EXECUTABLE}" run --project "${CMAKE_CURRENT_SOURCE_DIR}" --locked --no-default-groups python "${CMAKE_CURRENT_SOURCE_DIR}/runtime/renderer/shaders/compile.py"
-                --source-dir "${CMAKE_CURRENT_SOURCE_DIR}/runtime/renderer/shaders"
-                --output "${VIDEO_SHADER_RS}"
-                --glslang "${F3_GLSLANG}"
-                --spirv-cross "${F3_SPIRV_CROSS}"
-            DEPENDS
-                runtime/renderer/shaders/compile.py
-                runtime/renderer/shaders/scene.glsl
-                runtime/renderer/shaders/fullscreen.vert
-                runtime/renderer/shaders/sprite.vert
-                runtime/renderer/shaders/sprite.frag
-                runtime/renderer/shaders/scene.frag
-                runtime/renderer/shaders/scene_interp.frag
-                runtime/renderer/shaders/scene_body.glsl
-                runtime/renderer/shaders/rotate.frag
-                runtime/renderer/shaders/postprocess.frag
-                runtime/renderer/gpu/scene_layout.h
-                ${F3_SHADER_TOOL_TARGETS}
-            VERBATIM
-        )
-        add_custom_target(f3rt_video_shaders DEPENDS "${VIDEO_SHADER_RS}")
-        add_dependencies(cargo-prebuild_f3rt_abi f3rt_video_shaders)
-        corrosion_set_env_vars(f3rt_abi "F3_VIDEO_SHADERS_RS=${VIDEO_SHADER_RS}")
-
-        add_library(f3rt-gpu STATIC
-            runtime/renderer/gpu/video.cpp
-        )
-        target_include_directories(f3rt-gpu
-            PUBLIC include runtime runtime/frontend "${CMAKE_CURRENT_BINARY_DIR}"
-                   "${CMAKE_CURRENT_BINARY_DIR}/generated"
-        )
-        target_link_libraries(f3rt-gpu PUBLIC f3rt SDL3::SDL3)
-        target_compile_definitions(f3rt-gpu INTERFACE F3RT_GPU=1)
-        target_compile_options(f3rt-gpu PRIVATE -Wall -Wextra -Wpedantic)
-
-        foreach(frontend f3rt-tool ${F3_GAME_EXECUTABLE})
-            if(TARGET ${frontend})
-                target_link_libraries(${frontend} PRIVATE f3rt-gpu)
-            endif()
-        endforeach()
-    endif()
+# The GPU shader blobs are compiled into the Rust video crate, so only the SDL3 GPU build needs them.
+if(F3RT_SDL AND F3RT_GPU)
+    find_program(UV_EXECUTABLE NAMES uv REQUIRED)
+    set(VIDEO_SHADER_RS "${CMAKE_CURRENT_BINARY_DIR}/generated/video_shaders.rs")
+    add_custom_command(
+        OUTPUT "${VIDEO_SHADER_RS}"
+        COMMAND "${UV_EXECUTABLE}" run --project "${CMAKE_CURRENT_SOURCE_DIR}" --locked --no-default-groups python "${CMAKE_CURRENT_SOURCE_DIR}/runtime/renderer/shaders/compile.py"
+            --source-dir "${CMAKE_CURRENT_SOURCE_DIR}/runtime/renderer/shaders"
+            --output "${VIDEO_SHADER_RS}"
+            --glslang "${F3_GLSLANG}"
+            --spirv-cross "${F3_SPIRV_CROSS}"
+        DEPENDS
+            runtime/renderer/shaders/compile.py
+            runtime/renderer/shaders/scene.glsl
+            runtime/renderer/shaders/fullscreen.vert
+            runtime/renderer/shaders/sprite.vert
+            runtime/renderer/shaders/sprite.frag
+            runtime/renderer/shaders/scene.frag
+            runtime/renderer/shaders/scene_interp.frag
+            runtime/renderer/shaders/scene_body.glsl
+            runtime/renderer/shaders/rotate.frag
+            runtime/renderer/shaders/postprocess.frag
+            runtime/renderer/gpu/scene_layout.h
+            ${F3_SHADER_TOOL_TARGETS}
+        VERBATIM
+    )
+    add_custom_target(f3rt_video_shaders DEPENDS "${VIDEO_SHADER_RS}")
+    add_dependencies(cargo-prebuild_f3rt_abi f3rt_video_shaders)
+    corrosion_set_env_vars(f3rt_abi "F3_VIDEO_SHADERS_RS=${VIDEO_SHADER_RS}")
 endif()
 
 # --- Tests ------------------------------------------------------------------
@@ -358,13 +316,13 @@ if(BUILD_TESTING)
 
     add_test(NAME f3rt-video-cargo-test
         COMMAND ${CMAKE_COMMAND} -E env "CC=${CMAKE_C_COMPILER}" "CXX=${CMAKE_CXX_COMPILER}"
-            cargo test -p f3rt-video
+            "RUSTFLAGS=-C linker=${CMAKE_CXX_COMPILER}" cargo test -p f3rt-video
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     )
 
     add_test(NAME f3rt-sprites-cargo-test
         COMMAND ${CMAKE_COMMAND} -E env "CC=${CMAKE_C_COMPILER}" "CXX=${CMAKE_CXX_COMPILER}"
-            cargo test -p f3rt-sprites
+            "RUSTFLAGS=-C linker=${CMAKE_CXX_COMPILER}" cargo test -p f3rt-sprites
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     )
 
@@ -374,7 +332,13 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME f3rt-machine-cargo-test
         COMMAND ${CMAKE_COMMAND} -E env "CC=${CMAKE_C_COMPILER}" "CXX=${CMAKE_CXX_COMPILER}"
-            cargo test -p f3rt-machine ${_f3rt_machine_test_features}
+            "RUSTFLAGS=-C linker=${CMAKE_CXX_COMPILER}" cargo test -p f3rt-machine ${_f3rt_machine_test_features}
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+
+    add_test(NAME f3rt-frontend-cargo-test
+        COMMAND ${CMAKE_COMMAND} -E env "CC=${CMAKE_C_COMPILER}" "CXX=${CMAKE_CXX_COMPILER}"
+            "RUSTFLAGS=-C linker=${CMAKE_CXX_COMPILER}" cargo test -p f3rt-frontend
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     )
 
@@ -395,15 +359,19 @@ if(BUILD_TESTING)
         target_compile_definitions(f3rt-test-support PUBLIC F3RT_DEFAULT_ROM_DIR="${F3_ROM_DIR}")
     endif()
 
-    foreach(area video input input_script cpu sprites state netplay bytes)
+    set(_f3rt_test_areas video input input_script cpu sprites state bytes)
+    if(F3RT_NETPLAY)
+        list(APPEND _f3rt_test_areas netplay)
+    endif()
+    foreach(area IN LISTS _f3rt_test_areas)
         file(GLOB GAME_AREA_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/games/${F3_GAME}/tests/${area}*.cpp")
         add_executable(f3rt-test-${area} runtime/tests/${area}.cpp ${GAME_AREA_TEST_SOURCES})
         target_link_libraries(f3rt-test-${area} PRIVATE f3rt-test-support GTest::gtest_main)
         gtest_discover_tests(f3rt-test-${area} TEST_PREFIX "runtime-${area}.")
     endforeach()
 
-    if(TARGET f3rt-gpu)
-        target_link_libraries(f3rt-test-video PRIVATE f3rt-gpu)
+    if(F3RT_SDL AND F3RT_GPU)
+        target_compile_definitions(f3rt-test-video PRIVATE F3RT_GPU=1)
     endif()
     if(TARGET f3_recompiled)
         target_link_libraries(f3rt-test-sprites PRIVATE f3_recompiled)
@@ -432,11 +400,5 @@ if(BUILD_TESTING)
 
     if(F3_ROM_DIR)
         add_test(NAME sprite-groups COMMAND f3rt-test-sprites --gtest_filter=SpriteSystem.RomGroupCoverage)
-    endif()
-
-    if(TARGET f3rt-ui)
-        add_executable(f3rt-test-frontend runtime/tests/frontend.cpp)
-        target_link_libraries(f3rt-test-frontend PRIVATE f3rt-test-support f3rt-ui GTest::gtest_main)
-        gtest_discover_tests(f3rt-test-frontend TEST_PREFIX "runtime-frontend.")
     endif()
 endif()

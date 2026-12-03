@@ -420,6 +420,8 @@ mod ffi {
 
     extern "Rust" {
         type GpuVideo;
+        /// Initialize the SDL video subsystem for an offscreen GPU render (tests/tools).
+        fn gpu_init_video() -> Result<()>;
         unsafe fn new_gpu_video(
             window: usize,
             options: GameVideoOptions,
@@ -1473,6 +1475,27 @@ fn abi_postprocess(value: v::gpu::Postprocess) -> ffi::Postprocess {
 
 pub struct GpuVideo {
     inner: v::gpu::GpuVideo,
+}
+
+/// `SDL_InitSubSystem(SDL_INIT_VIDEO)` without the frontend's window/event setup.
+#[cfg(feature = "gpu")]
+fn gpu_init_video() -> Result<(), String> {
+    // SAFETY: SDL subsystem initialization has no preconditions; the process tears it down at exit.
+    if unsafe { sdl3_sys::init::SDL_InitSubSystem(sdl3_sys::init::SDL_INIT_VIDEO) } {
+        Ok(())
+    } else {
+        // SAFETY: SDL_GetError returns a NUL-terminated static string.
+        Err(
+            unsafe { std::ffi::CStr::from_ptr(sdl3_sys::error::SDL_GetError()) }
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
+}
+
+#[cfg(not(feature = "gpu"))]
+fn gpu_init_video() -> Result<(), String> {
+    Err("GPU video requires a build with F3RT_SDL=ON and F3RT_GPU=ON".to_owned())
 }
 
 #[allow(clippy::too_many_arguments)]

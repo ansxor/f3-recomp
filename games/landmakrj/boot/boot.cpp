@@ -11,12 +11,11 @@
 // No regression after the first 1. The predicate therefore fires exactly once, at
 // the end of the WAIT A MOMENT phase, and always after attract begins.
 #include "f3rt/game_boot.hpp"
-#include "f3rt/machine.hpp"
 
 namespace f3rt {
 namespace {
 
-bool boot_complete(const Machine &m) { return m.cpu().cacr == 1; }
+bool boot_complete(const f3_cpu &cpu, std::span<const uint8_t>) { return cpu.cacr == 1; }
 
 const GameBoot BOOT{&boot_complete, 1200};
 

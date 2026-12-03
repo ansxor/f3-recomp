@@ -117,11 +117,21 @@ fn imgui_root() -> Option<PathBuf> {
 }
 
 /// Locates an include root that contains `SDL3/SDL.h`.
+///
+/// CMake may pass several `;`-joined directories (the joined `SDL3::SDL3` interface include
+/// directories); accept the first entry that is an include root.
 fn sdl3_include() -> Option<PathBuf> {
-    if let Some(dir) = env::var_os("SDL3_INCLUDE_DIR") {
-        let dir = PathBuf::from(dir);
-        if let Some(root) = as_include_root(&dir) {
-            return Some(root);
+    if let Some(raw) = env::var_os("SDL3_INCLUDE_DIR") {
+        let raw = raw.to_string_lossy();
+        let unix = !cfg!(windows);
+        for entry in raw.split(move |c: char| c == ';' || (unix && c == ':')) {
+            let entry = entry.trim();
+            if entry.is_empty() {
+                continue;
+            }
+            if let Some(root) = as_include_root(Path::new(entry)) {
+                return Some(root);
+            }
         }
     }
     let output = Command::new("pkg-config")

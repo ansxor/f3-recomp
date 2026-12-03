@@ -11,7 +11,7 @@ crate-type = ["staticlib"]
 [features]
 default = []
 sdl = ["f3rt-frontend/sdl"]
-gpu = ["sdl", "f3rt-video/gpu", "f3rt-frontend/gpu"]
+gpu = ["sdl", "dep:sdl3-sys", "f3rt-video/gpu", "f3rt-frontend/gpu"]
 trace_stacked_sr = ["f3rt-machine/trace_stacked_sr"]
 profile_slim = ["f3rt-machine/profile_slim"]
 
@@ -23,3 +23,4 @@ f3rt-machine = { path = "../f3rt-machine" }
 f3rt-sprites = { path = "../f3rt-sprites" }
 f3rt-video = { path = "../f3rt-video" }
 cxx = "1.0"
+sdl3-sys = { version = "0.7.3", optional = true, default-features = false, features = ["no-link"] }
