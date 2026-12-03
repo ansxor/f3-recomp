@@ -134,9 +134,9 @@ bool GpuVideo::present(const SceneSnapshot &scene, const PresentRequest &request
         abi.alpha = *alpha;
     } else if (const auto *clock = std::get_if<MotionLiveClock>(&request.timing)) {
         abi.timing = rust_video::GpuPresentTiming::Live;
-        abi.frame_start_ns = static_cast<uint64_t>(
+        abi.elapsed_ns = static_cast<int64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
-                clock->frame_start.time_since_epoch())
+                std::chrono::steady_clock::now() - clock->frame_start)
                 .count());
         abi.period_ns = static_cast<int64_t>(nanos(clock->period));
     } else {

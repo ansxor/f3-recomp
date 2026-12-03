@@ -197,7 +197,7 @@ mod ffi {
         wait: bool,
         timing: GpuPresentTiming,
         alpha: f32,
-        frame_start_ns: u64,
+        elapsed_ns: i64,
         period_ns: i64,
         left_pane_handle: usize,
         left_pane_width: u32,
@@ -1582,7 +1582,7 @@ impl GpuVideo {
         let timing = match request.timing.repr {
             1 => PresentTiming::Fixed(request.alpha),
             2 => PresentTiming::Live {
-                frame_start_ns: request.frame_start_ns,
+                elapsed_ns: request.elapsed_ns,
                 period_ns: request.period_ns,
             },
             _ => PresentTiming::Canonical,

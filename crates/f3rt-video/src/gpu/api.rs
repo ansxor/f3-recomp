@@ -99,8 +99,10 @@ pub enum PresentTiming {
     Canonical,
     /// Fixed alpha.
     Fixed(f32),
-    /// Live alpha sampled after acquisition against the monotonic clock.
-    Live { frame_start_ns: u64, period_ns: i64 },
+    /// Live alpha sampled after acquisition: `elapsed_ns` measured from the native frame start on
+    /// the host monotonic clock until `present()` entry, plus the monotonic wait duration inside
+    /// `present()`. Keeping elapsed time relative avoids comparing epochs across C++ and Rust clocks.
+    Live { elapsed_ns: i64, period_ns: i64 },
 }
 
 impl PresentTiming {
@@ -136,18 +138,19 @@ impl Default for PresentRequest<'_> {
 
 impl PresentRequest<'_> {
     /// Live motion alpha is the elapsed fraction of the native frame period.
-    pub fn sample_alpha(&self, now_ns: u64) -> Option<f32> {
+    pub fn sample_alpha(&self, acquire_elapsed: std::time::Duration) -> Option<f32> {
         match self.timing {
             PresentTiming::Canonical => None,
             PresentTiming::Fixed(alpha) => Some(alpha),
             PresentTiming::Live {
-                frame_start_ns,
+                elapsed_ns,
                 period_ns,
             } => {
                 if period_ns <= 0 {
                     return Some(1.0);
                 }
-                let elapsed = (i128::from(now_ns) - i128::from(frame_start_ns)) as f64 / 1.0e9;
+                let total_ns = i128::from(elapsed_ns) + acquire_elapsed.as_nanos() as i128;
+                let elapsed = total_ns as f64 / 1.0e9;
                 let period = period_ns as f64 / 1.0e9;
                 Some((elapsed / period).clamp(0.0, 1.0) as f32)
             }
@@ -209,33 +212,49 @@ mod tests {
     use super::*;
 
     #[test]
-    fn live_alpha_is_sampled_on_the_monotonic_clock() {
+    fn live_alpha_is_sampled_from_relative_elapsed_duration() {
+        use std::time::Duration;
         let live = PresentRequest {
             timing: PresentTiming::Live {
-                frame_start_ns: 1_000_000_000,
+                elapsed_ns: 3_000_000,
                 period_ns: 10_000_000,
             },
             ..PresentRequest::default()
         };
-        let alpha = live.sample_alpha(1_005_000_000).expect("live alpha");
+        let alpha = live
+            .sample_alpha(Duration::from_millis(2))
+            .expect("live alpha");
         assert!((alpha - 0.5).abs() < 1e-5, "alpha {alpha}");
-        // Past the period and before the start both clamp into [0, 1].
-        assert_eq!(live.sample_alpha(1_100_000_000), Some(1.0));
-        assert_eq!(live.sample_alpha(900_000_000), Some(0.0));
+        // Past the period clamps to 1.0.
+        assert_eq!(live.sample_alpha(Duration::from_millis(20)), Some(1.0));
+        // A scheduled start still slightly in the future clamps to 0.0 until acquire crosses it.
+        let early = PresentRequest {
+            timing: PresentTiming::Live {
+                elapsed_ns: -4_000_000,
+                period_ns: 10_000_000,
+            },
+            ..PresentRequest::default()
+        };
+        assert_eq!(early.sample_alpha(Duration::from_millis(1)), Some(0.0));
+        let crossed = early
+            .sample_alpha(Duration::from_millis(6))
+            .expect("crossed alpha");
+        assert!((crossed - 0.2).abs() < 1e-5, "crossed {crossed}");
+
         let zero = PresentRequest {
             timing: PresentTiming::Live {
-                frame_start_ns: 0,
+                elapsed_ns: 0,
                 period_ns: 0,
             },
             ..PresentRequest::default()
         };
-        assert_eq!(zero.sample_alpha(0), Some(1.0));
+        assert_eq!(zero.sample_alpha(Duration::ZERO), Some(1.0));
         let fixed = PresentRequest {
             timing: PresentTiming::Fixed(0.25),
             ..PresentRequest::default()
         };
-        assert_eq!(fixed.sample_alpha(0), Some(0.25));
-        assert_eq!(PresentRequest::default().sample_alpha(0), None);
+        assert_eq!(fixed.sample_alpha(Duration::ZERO), Some(0.25));
+        assert_eq!(PresentRequest::default().sample_alpha(Duration::ZERO), None);
     }
 
     #[test]

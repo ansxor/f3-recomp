@@ -261,6 +261,7 @@ impl GpuVideo {
         scene: &SceneSnapshot,
         request: &PresentRequest<'_>,
     ) -> Result<bool, String> {
+        let entered_at = std::time::Instant::now();
         self.last_presented = false;
         if !matches!(request.timing, PresentTiming::Canonical) {
             self.preparation.stats = MotionInterpolationStats::default();
@@ -269,7 +270,7 @@ impl GpuVideo {
         if cmd.acquire_for_present(&mut self.pacer, request)? == PresentAcquire::SkipFrame {
             return Ok(false);
         }
-        let alpha = request.sample_alpha(monotonic_ns());
+        let alpha = request.sample_alpha(entered_at.elapsed());
         let encoded = self.preparation.encode(
             ScenePlan {
                 scene,
@@ -489,14 +490,6 @@ impl FramePreparation {
         }
         Ok(encoded)
     }
-}
-
-fn monotonic_ns() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos() as u64)
-        .unwrap_or(0)
 }
 
 impl Drop for GpuVideo {
