@@ -19,6 +19,8 @@
 
 namespace f3rt::runner {
 
+namespace rust_video = f3rt::rust_video;
+
 namespace {
 enum Key { UP, DOWN, LEFT, RIGHT, BTN1, BTN2, BTN3, COIN, START };
 
@@ -134,6 +136,17 @@ struct OffCheckpoint {
     uint32_t state_crc = 0;
 };
 
+rust::Vec<rust_video::SceneSprite> rust_sprites(const std::vector<SceneSprite> &sprites) {
+    rust::Vec<rust_video::SceneSprite> out;
+    out.reserve(sprites.size());
+    for (const auto &s : sprites) {
+        out.push_back({s.x,        s.y,      s.scale_x, s.scale_y, s.tile,     s.palette,
+                       s.flip_x,   s.flip_y, s.group,   s.group_x, s.group_y, s.group_pc,
+                       s.blend_weight});
+    }
+    return out;
+}
+
 } // namespace
 
 SpriteCheckResult run_sprite_check(const SpriteCheckArgs &args, std::ostream *out) {
@@ -141,7 +154,7 @@ SpriteCheckResult run_sprite_check(const SpriteCheckArgs &args, std::ostream *ou
     EnhancementSet enhancements;
     for (const auto &setting : args.enhancements) enhancements.override_setting(setting);
     auto render_enhancements = enhancements.render(VideoBackend::Gpu);
-    const bool has_stages = !render_enhancements.empty();
+    const bool has_stages = !render_enhancements->is_empty();
 
     if (SpriteSystem::game_table().writes.empty()) {
         result.error = "game declares no sprite groups";
@@ -201,10 +214,15 @@ SpriteCheckResult run_sprite_check(const SpriteCheckArgs &args, std::ostream *ou
             const FrameCoverage coverage =
                 cover(*on, presentation, presented_state, has_stages ? &latched_sprites : nullptr);
             if (has_stages) {
-                render_enhancements.present(
-                    latched_sprites,
-                    SpriteFrame::read(on->sprites->tracker(), presented_state.flipscreen));
-                presented_entries += render_enhancements.sprites().size();
+                auto latched = rust_sprites(latched_sprites);
+                rust::Vec<rust_video::SceneSprite> presented;
+                render_enhancements->present(
+                    rust::Slice<const rust_video::SceneSprite>(latched.data(), latched.size()),
+                    on->sprites->tracker().rust_handle(),
+                    {on->ram.data(), on->ram.size()},
+                    {on->roms.main.data(), on->roms.main.size()}, presented_state.flipscreen,
+                    presented);
+                presented_entries += presented.size();
             }
             latch = presented_state;
             total.groups += coverage.groups;
@@ -238,7 +256,7 @@ SpriteCheckResult run_sprite_check(const SpriteCheckArgs &args, std::ostream *ou
 
     if (out) {
         on->sprites->write_report(*out);
-        render_enhancements.report(*out);
+        *out << render_enhancements->report();
     }
 
     bool failed = !error.empty();

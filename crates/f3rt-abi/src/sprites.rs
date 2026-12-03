@@ -42,17 +42,6 @@ mod ffi {
         frame: u64,
     }
 
-    struct FullDetailRecord {
-        valid: bool,
-        flags0: u8,
-        color: u8,
-        desc: u16,
-        screen_x: i16,
-        screen_y: i16,
-        zoom_x: u8,
-        zoom_y: u8,
-    }
-
     extern "Rust" {
         type SpriteGroupTracker;
         fn new_sprite_group_tracker(
@@ -60,6 +49,7 @@ mod ffi {
             resets: &[SpriteGroupReset],
         ) -> Box<SpriteGroupTracker>;
         fn groups_active(&self) -> bool;
+        fn rust_handle(&self) -> usize;
         fn copy_slots(&self, dst: &mut [SpriteGroupSlot]);
         fn current_root(&self, key: u64, ram: &[u8]) -> SpriteGroupSlot;
         fn note_write(&mut self, event: &WriteEvent, ram: &[u8]);
@@ -69,7 +59,6 @@ mod ffi {
         fn format_summary(&self) -> String;
         fn format_report(&self) -> String;
         fn enable_commandw_full_detail(&mut self);
-        fn full_detail_record(&self, key: u64, group_x: i32, group_y: i32) -> FullDetailRecord;
     }
 
     enum EnhancementKind {
@@ -132,8 +121,17 @@ fn new_sprite_group_tracker(
 }
 
 impl SpriteGroupTracker {
+    /// The borrowed tracker another `f3rt-abi` module resolves sprite groups through.
+    pub(crate) fn inner(&self) -> &RTracker {
+        &self.0
+    }
+
     fn groups_active(&self) -> bool {
         self.0.groups_active()
+    }
+
+    fn rust_handle(&self) -> usize {
+        std::ptr::from_ref(self).addr()
     }
 
     fn copy_slots(&self, dst: &mut [ffi::SpriteGroupSlot]) {
@@ -183,32 +181,6 @@ impl SpriteGroupTracker {
 
     fn enable_commandw_full_detail(&mut self) {
         self.0.enable_commandw_full_detail();
-    }
-
-    fn full_detail_record(&self, key: u64, group_x: i32, group_y: i32) -> ffi::FullDetailRecord {
-        if let Some(record) = self.0.full_detail_record(key, group_x, group_y) {
-            ffi::FullDetailRecord {
-                valid: true,
-                flags0: record.flags0,
-                color: record.color,
-                desc: record.desc,
-                screen_x: record.projected.screen_x,
-                screen_y: record.projected.screen_y,
-                zoom_x: record.projected.zoom_x,
-                zoom_y: record.projected.zoom_y,
-            }
-        } else {
-            ffi::FullDetailRecord {
-                valid: false,
-                flags0: 0,
-                color: 0,
-                desc: 0,
-                screen_x: 0,
-                screen_y: 0,
-                zoom_x: 0,
-                zoom_y: 0,
-            }
-        }
     }
 }
 

@@ -5,8 +5,8 @@ use f3rt_video::config::SpriteList as RVSpriteList;
 use f3rt_video::config::VideoConfig as RVVideoConfig;
 use f3rt_video::config::{GameVideoOptions as RVOptions, PixelFormat as RVPixelFormat};
 use f3rt_video::decode as rdecode;
+use f3rt_video::game::enhancements::{RenderEnhancements as REnhancements, SpriteGroupsView};
 use f3rt_video::game::flicker_hold as rflicker;
-use f3rt_video::game::full_detail as rfulldetail;
 use f3rt_video::game::video::{
     FrameSpritePresentation, GameVideo as RGameVideo, SpriteEnhancements, VideoStage,
 };
@@ -241,49 +241,11 @@ mod ffi {
         Rgba8888,
     }
 
-    // Host-side adaptors; see `include/f3rt/bridge_video_host.hpp`.
     unsafe extern "C++" {
         include!("f3rt/bridge_video_host.hpp");
 
-        type EnhancementsHost;
-        fn empty(&self) -> bool;
-        fn present(
-            self: Pin<&mut EnhancementsHost>,
-            latched: &[SceneSprite],
-            flipped: bool,
-            out: &mut [SceneSprite],
-        ) -> usize;
-        fn reset(self: Pin<&mut EnhancementsHost>);
-        fn report(&self) -> String;
-    }
-
-    unsafe extern "C++" {
         type ProbeHost;
         fn enter(self: Pin<&mut ProbeHost>, stage: u8);
-    }
-
-    struct SpriteRoot {
-        key: u64,
-        x: i32,
-        y: i32,
-        pc: u32,
-    }
-
-    struct FullDetailRecord {
-        valid: bool,
-        flags0: u8,
-        color: u8,
-        desc: u16,
-        screen_x: i16,
-        screen_y: i16,
-        zoom_x: u8,
-        zoom_y: u8,
-    }
-
-    unsafe extern "C++" {
-        type SpriteGroupsHost;
-        fn current_root(&self, key: u64) -> SpriteRoot;
-        fn full_detail_record(&self, key: u64, group_x: i32, group_y: i32) -> FullDetailRecord;
     }
 
     extern "Rust" {
@@ -364,7 +326,12 @@ mod ffi {
         type GameVideo;
         fn new_game_video(video: VideoConfig) -> Box<GameVideo>;
         fn reset(&mut self, assets: &GraphicsAssets);
-        fn reset_with(&mut self, assets: &GraphicsAssets, enhancements: Pin<&mut EnhancementsHost>);
+        fn reset_with(
+            &mut self,
+            assets: &GraphicsAssets,
+            enhancements: Pin<&mut RenderEnhancements>,
+        );
+        #[allow(clippy::too_many_arguments)]
         fn render_frame(
             &mut self,
             assets: &GraphicsAssets,
@@ -374,7 +341,10 @@ mod ffi {
             frame: u64,
             presentation: &SpritePresentation,
             probe: Pin<&mut ProbeHost>,
-            enhancements: Pin<&mut EnhancementsHost>,
+            enhancements: Pin<&mut RenderEnhancements>,
+            tracker: usize,
+            ram: &[u8],
+            rom: &[u8],
             target: &mut SceneSnapshot,
         );
         fn materialize_native(&mut self, assets: &GraphicsAssets, target: &SceneSnapshot);
@@ -385,7 +355,7 @@ mod ffi {
         fn load_state(
             &mut self,
             src: &[u8],
-            enhancements: Pin<&mut EnhancementsHost>,
+            enhancements: Pin<&mut RenderEnhancements>,
             target: &mut SceneSnapshot,
         ) -> Result<()>;
         fn report(&self) -> String;
@@ -477,39 +447,29 @@ mod ffi {
     }
 
     extern "Rust" {
-        type FlickerHold;
-        fn new_flicker_hold(
+        type RenderEnhancements;
+        fn new_render_enhancements(game_frame_counter: u32) -> Box<RenderEnhancements>;
+        fn push_flicker_hold(
+            &mut self,
             name: &str,
             group_class: u8,
             anchor_class: u8,
             period: u8,
             self_follow: bool,
-        ) -> Box<FlickerHold>;
-        fn present(
-            &mut self,
-            sprites: &mut Vec<SceneSprite>,
-            groups: &SpriteGroupsHost,
-            game_frame: u16,
-            flipped: bool,
         );
+        fn push_full_detail(&mut self, visible_y: i32, visible_height: i32);
+        fn is_empty(&self) -> bool;
         fn reset(&mut self);
         fn report(&self) -> String;
-    }
-
-    extern "Rust" {
-        type CommandwFullDetail;
-        fn new_commandw_full_detail(visible_y: i32, visible_height: i32)
-        -> Box<CommandwFullDetail>;
         fn present(
             &mut self,
-            sprites: &mut Vec<SceneSprite>,
-            groups: &SpriteGroupsHost,
+            latched: &[SceneSprite],
+            tracker: usize,
+            ram: &[u8],
             rom: &[u8],
             flipped: bool,
+            out: &mut Vec<SceneSprite>,
         );
-        fn reset(&mut self);
-        fn report(&self) -> String;
-        fn expanded_objects(&self) -> u64;
     }
 }
 
@@ -739,18 +699,8 @@ fn new_motion_history(options: ffi::GameVideoOptions) -> Box<GpuMotionHistory> {
     GpuMotionHistory::new_motion_history(options)
 }
 
-fn new_flicker_hold(
-    name: &str,
-    group_class: u8,
-    anchor_class: u8,
-    period: u8,
-    self_follow: bool,
-) -> Box<FlickerHold> {
-    FlickerHold::new_flicker_hold(name, group_class, anchor_class, period, self_follow)
-}
-
-fn new_commandw_full_detail(visible_y: i32, visible_height: i32) -> Box<CommandwFullDetail> {
-    CommandwFullDetail::new_commandw_full_detail(visible_y, visible_height)
+fn new_render_enhancements(game_frame_counter: u32) -> Box<RenderEnhancements> {
+    RenderEnhancements::new_render_enhancements(game_frame_counter)
 }
 
 pub struct GraphicsAssets {
@@ -1036,52 +986,90 @@ impl SceneSnapshot {
     }
 }
 
-#[derive(Default)]
-struct EnhancementScratch {
-    input: Vec<ffi::SceneSprite>,
-    output: Vec<ffi::SceneSprite>,
+/// Borrows the live sprite-group tracker the C++ runtime passes as an opaque pointer handle.
+fn groups_view<'a>(tracker: usize, ram: &'a [u8], rom: &'a [u8]) -> Option<SpriteGroupsView<'a>> {
+    if tracker == 0 {
+        return None;
+    }
+    // SAFETY: C++ passes the heap address of a `sprites::SpriteGroupTracker` that outlives this
+    // call; the pointer is only reborrowed for the duration of the frame.
+    let tracker = unsafe { &*(tracker as *const crate::sprites::SpriteGroupTracker) };
+    Some(SpriteGroupsView::new(tracker.inner(), ram, rom))
 }
 
-struct HostEnhancements<'a> {
-    host: Pin<&'a mut ffi::EnhancementsHost>,
-    scratch: &'a mut EnhancementScratch,
+pub struct RenderEnhancements {
+    inner: REnhancements,
+    latched: Vec<RSceneSprite>,
+    presented: Vec<RSceneSprite>,
 }
 
-impl SpriteEnhancements for HostEnhancements<'_> {
-    fn present(
+impl RenderEnhancements {
+    fn new_render_enhancements(game_frame_counter: u32) -> Box<Self> {
+        Box::new(Self {
+            inner: REnhancements::new(game_frame_counter),
+            latched: Vec::new(),
+            presented: Vec::new(),
+        })
+    }
+
+    fn push_flicker_hold(
         &mut self,
-        latched: &[RSceneSprite],
-        frame: Option<bool>,
-        out: &mut Vec<RSceneSprite>,
+        name: &str,
+        group_class: u8,
+        anchor_class: u8,
+        period: u8,
+        self_follow: bool,
     ) {
-        let EnhancementScratch { input, output } = self.scratch;
-        input.clear();
-        input.extend(latched.iter().map(out_scene_sprite));
-        if output.is_empty() {
-            output.resize_with(v::game::MAX_PRESENTED_SPRITES, || {
-                out_scene_sprite(&RSceneSprite::default())
-            });
-        }
-        let count = self
-            .host
-            .as_mut()
-            .present(input, frame.unwrap_or(false), output);
-        out.clear();
-        out.extend(output[..count].iter().map(scene_sprite));
+        self.inner.push_flicker_hold(rflicker::FlickerHoldConfig {
+            name: name.to_string(),
+            group_class,
+            anchor_class,
+            period,
+            follow: if self_follow {
+                rflicker::FlickerFollow::SelfFollow
+            } else {
+                rflicker::FlickerFollow::Anchor
+            },
+        });
+    }
+
+    fn push_full_detail(&mut self, visible_y: i32, visible_height: i32) {
+        self.inner.push_full_detail(visible_y, visible_height);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.inner.is_empty()
     }
 
     fn reset(&mut self) {
-        self.host.as_mut().reset();
+        self.inner.reset();
     }
 
-    fn report(&self, out: &mut String) {
-        out.push_str(&self.host.report());
+    fn report(&self) -> String {
+        self.inner.report()
+    }
+
+    fn present(
+        &mut self,
+        latched: &[ffi::SceneSprite],
+        tracker: usize,
+        ram: &[u8],
+        rom: &[u8],
+        flipped: bool,
+        out: &mut Vec<ffi::SceneSprite>,
+    ) {
+        self.latched.clear();
+        self.latched.extend(latched.iter().map(scene_sprite));
+        let groups = groups_view(tracker, ram, rom);
+        self.inner
+            .present(&self.latched, groups, flipped, &mut self.presented);
+        out.clear();
+        out.extend(self.presented.iter().map(out_scene_sprite));
     }
 }
 
 pub struct GameVideo {
     inner: RGameVideo,
-    enhancements: EnhancementScratch,
 }
 
 fn video_stage_index(stage: VideoStage) -> u8 {
@@ -1098,7 +1086,6 @@ impl GameVideo {
     fn new_game_video(video: ffi::VideoConfig) -> Box<Self> {
         Box::new(Self {
             inner: RGameVideo::new(&video_config(&video), None),
-            enhancements: EnhancementScratch::default(),
         })
     }
 
@@ -1106,20 +1093,10 @@ impl GameVideo {
         self.inner.reset(&assets.inner);
     }
 
-    fn reset_with(
-        &mut self,
-        assets: &GraphicsAssets,
-        enhancements: Pin<&mut ffi::EnhancementsHost>,
-    ) {
-        if enhancements.as_ref().get_ref().empty() {
-            self.inner.reset(&assets.inner);
-            return;
-        }
-        let mut adapter = HostEnhancements {
-            host: enhancements,
-            scratch: &mut self.enhancements,
-        };
-        self.inner.reset_with(&assets.inner, Some(&mut adapter));
+    fn reset_with(&mut self, assets: &GraphicsAssets, enhancements: Pin<&mut RenderEnhancements>) {
+        let enhancements = enhancements.get_mut();
+        self.inner
+            .reset_with(&assets.inner, Some(&mut enhancements.inner));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1132,7 +1109,10 @@ impl GameVideo {
         frame: u64,
         presentation: &SpritePresentation,
         mut probe: Pin<&mut ffi::ProbeHost>,
-        enhancements: Pin<&mut ffi::EnhancementsHost>,
+        enhancements: Pin<&mut RenderEnhancements>,
+        tracker: usize,
+        ram: &[u8],
+        rom: &[u8],
         target: &mut SceneSnapshot,
     ) {
         let vram = v::game::VideoRam {
@@ -1145,18 +1125,14 @@ impl GameVideo {
             groups: &presentation.groups,
         };
         let mut stage_cb = |stage| probe.as_mut().enter(video_stage_index(stage));
-        let mut adapter = (!enhancements.as_ref().get_ref().empty()).then_some(HostEnhancements {
-            host: enhancements,
-            scratch: &mut self.enhancements,
-        });
+        let enhancements = enhancements.get_mut();
         self.inner.render_frame_with(
             &vram,
             &assets.inner,
             FrameSpritePresentation {
                 decode: view,
-                enhancements: adapter
-                    .as_mut()
-                    .map(|adapter| adapter as &mut dyn SpriteEnhancements),
+                enhancements: Some(&mut enhancements.inner as &mut dyn SpriteEnhancements),
+                groups: groups_view(tracker, ram, rom),
             },
             Some(&mut stage_cb),
             Some(&mut target.inner),
@@ -1187,18 +1163,15 @@ impl GameVideo {
     fn load_state(
         &mut self,
         src: &[u8],
-        enhancements: Pin<&mut ffi::EnhancementsHost>,
+        enhancements: Pin<&mut RenderEnhancements>,
         target: &mut SceneSnapshot,
     ) -> Result<(), String> {
-        if enhancements.as_ref().get_ref().empty() {
-            return self.inner.load_state(src, Some(&mut target.inner));
-        }
-        let mut adapter = HostEnhancements {
-            host: enhancements,
-            scratch: &mut self.enhancements,
-        };
-        self.inner
-            .load_state_with(src, Some(&mut target.inner), Some(&mut adapter))
+        let enhancements = enhancements.get_mut();
+        self.inner.load_state_with(
+            src,
+            Some(&mut target.inner),
+            Some(&mut enhancements.inner as &mut dyn SpriteEnhancements),
+        )
     }
 
     fn report(&self) -> String {
@@ -1508,134 +1481,5 @@ impl GpuTexture {
 
     fn texture_height(&self) -> u32 {
         self.inner.height()
-    }
-}
-
-struct GroupsAdapter<'a>(&'a ffi::SpriteGroupsHost);
-
-impl rflicker::SpriteGroups for GroupsAdapter<'_> {
-    fn current_root(&self, key: u64) -> rdecode::SpriteGroupSlot {
-        let ffi::SpriteRoot { key, x, y, pc } = self.0.current_root(key);
-        rdecode::SpriteGroupSlot { key, x, y, pc }
-    }
-}
-
-impl rfulldetail::FullDetailLookup for GroupsAdapter<'_> {
-    fn full_detail_record(
-        &self,
-        key: u64,
-        group_x: i32,
-        group_y: i32,
-    ) -> Option<f3rt_sprites::commandw::FullDetailRecord> {
-        let r = self.0.full_detail_record(key, group_x, group_y);
-        r.valid.then_some(f3rt_sprites::commandw::FullDetailRecord {
-            flags0: r.flags0,
-            color: r.color,
-            desc: r.desc,
-            projected: f3rt_sprites::commandw::ProjectedBody {
-                screen_x: r.screen_x,
-                screen_y: r.screen_y,
-                zoom_x: r.zoom_x,
-                zoom_y: r.zoom_y,
-            },
-        })
-    }
-}
-
-pub struct FlickerHold {
-    inner: rflicker::FlickerHoldStage,
-    sprites: Vec<RSceneSprite>,
-}
-
-impl FlickerHold {
-    fn new_flicker_hold(
-        name: &str,
-        group_class: u8,
-        anchor_class: u8,
-        period: u8,
-        self_follow: bool,
-    ) -> Box<Self> {
-        Box::new(Self {
-            inner: rflicker::FlickerHoldStage::new(rflicker::FlickerHoldConfig {
-                name: name.to_string(),
-                group_class,
-                anchor_class,
-                period,
-                follow: if self_follow {
-                    rflicker::FlickerFollow::SelfFollow
-                } else {
-                    rflicker::FlickerFollow::Anchor
-                },
-            }),
-            sprites: Vec::new(),
-        })
-    }
-
-    fn present(
-        &mut self,
-        sprites: &mut Vec<ffi::SceneSprite>,
-        groups: &ffi::SpriteGroupsHost,
-        game_frame: u16,
-        flipped: bool,
-    ) {
-        self.sprites.clear();
-        self.sprites.extend(sprites.iter().map(scene_sprite));
-        let frame = rflicker::SpriteFrame {
-            groups: &GroupsAdapter(groups),
-            game_frame,
-            flipped,
-        };
-        self.inner.present(&mut self.sprites, &frame);
-        sprites.clear();
-        sprites.extend(self.sprites.iter().map(out_scene_sprite));
-    }
-
-    fn reset(&mut self) {
-        self.inner.reset();
-    }
-
-    fn report(&self) -> String {
-        self.inner.report()
-    }
-}
-
-pub struct CommandwFullDetail {
-    inner: rfulldetail::CommandwFullDetailStage,
-    sprites: Vec<RSceneSprite>,
-}
-
-impl CommandwFullDetail {
-    fn new_commandw_full_detail(visible_y: i32, visible_height: i32) -> Box<Self> {
-        Box::new(Self {
-            inner: rfulldetail::CommandwFullDetailStage::new(visible_y, visible_height),
-            sprites: Vec::new(),
-        })
-    }
-
-    fn present(
-        &mut self,
-        sprites: &mut Vec<ffi::SceneSprite>,
-        groups: &ffi::SpriteGroupsHost,
-        rom: &[u8],
-        flipped: bool,
-    ) {
-        self.sprites.clear();
-        self.sprites.extend(sprites.iter().map(scene_sprite));
-        self.inner
-            .present(&mut self.sprites, &GroupsAdapter(groups), rom, flipped);
-        sprites.clear();
-        sprites.extend(self.sprites.iter().map(out_scene_sprite));
-    }
-
-    fn reset(&mut self) {
-        self.inner.reset();
-    }
-
-    fn report(&self) -> String {
-        self.inner.report()
-    }
-
-    fn expanded_objects(&self) -> u64 {
-        self.inner.stats().expanded_objects
     }
 }

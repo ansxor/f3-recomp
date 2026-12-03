@@ -1,6 +1,7 @@
 //! Decoded scanout scenes and the frame pipeline.
 
 pub(crate) mod clip;
+pub mod enhancements;
 pub mod flicker_hold;
 pub mod full_detail;
 pub mod indexed_compositor;
@@ -18,6 +19,7 @@ pub mod text;
 pub mod tiles;
 pub mod video;
 
+pub use enhancements::{RenderEnhancements, SpriteGroupsView, SpriteStage};
 pub use scene::{
     ALL_LAYERS, LAYER_COUNT, LayerId, LayerInfo, LayerKind, MAX_HARDWARE_SPRITES,
     MAX_PRESENTED_SPRITES, SCROLLED_LAYERS, SceneClip, SceneLayer, ScenePixel, ScenePlayfield,

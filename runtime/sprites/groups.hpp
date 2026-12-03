@@ -31,12 +31,10 @@ public:
     std::span<const SpriteGroupSlot> slots() const;
     MachineRam ram() const;
     std::span<const uint8_t> main_rom() const;
+    // Opaque Rust handle the enhancement stages reborrow to read sprite groups.
+    std::uintptr_t rust_handle() const { return m_inner->rust_handle(); }
 
     void enable_commandw_full_detail() { m_inner->enable_commandw_full_detail(); }
-    rust_sprites::FullDetailRecord full_detail_record(uint64_t key, int32_t group_x,
-                                                      int32_t group_y) const {
-        return m_inner->full_detail_record(key, group_x, group_y);
-    }
 
     SpriteGroupSlot current_root(uint64_t key) const;
     void note_write(uint32_t address, unsigned width);

@@ -1,6 +1,7 @@
 #pragma once
 #include "f3rt/renderer/game/enhancements.hpp"
 #include "f3rt_sprites_cxx/sprites.h"
+#include "f3rt_video_cxx/video.h"
 #include <functional>
 #include <iosfwd>
 #include <span>
@@ -14,7 +15,7 @@ public:
     struct Entry {
         std::string_view name;
         std::string_view kind;
-        std::function<std::unique_ptr<SpriteStage>()> make_stage;
+        std::function<void(rust_video::RenderEnhancements &)> push;
     };
 
     EnhancementSet();
@@ -28,7 +29,7 @@ public:
     EnhancementSet &set(std::string_view name, bool enabled);
     bool enabled(std::string_view name, VideoBackend backend = VideoBackend::Gpu) const;
     void list(std::ostream &out) const;
-    RenderEnhancements render(VideoBackend backend) const;
+    rust::Box<rust_video::RenderEnhancements> render(VideoBackend backend) const;
 
 private:
     rust::Box<rust_sprites::EnhancementSet> m_inner;

@@ -1,4 +1,5 @@
 #include "renderer/game/video.hpp"
+#include "generated_config/enhancements.hpp"
 #include "f3rt/machine.hpp"
 #include "sprites/sprite_system.hpp"
 #include "sprites/groups.hpp"
@@ -40,7 +41,11 @@ rust::Box<rust_video::SpritePresentation> rust_presentation(const SpritePresenta
 
 } // namespace
 
-GameVideo::GameVideo(Machine &machine, RenderEnhancements enhancements)
+GameVideo::GameVideo(Machine &machine)
+    : GameVideo(machine,
+                rust_video::new_render_enhancements(game_config::game_frame_counter)) {}
+
+GameVideo::GameVideo(Machine &machine, rust::Box<rust_video::RenderEnhancements> enhancements)
     : m_machine(require_matching_video(machine)), m_enhancements(std::move(enhancements)),
       m_video(rust_video::new_game_video(rust_config(machine.roms.video))),
       m_snapshot_storage(std::make_unique<SceneSnapshot>(machine.roms.video)) {
@@ -51,15 +56,8 @@ SceneSnapshot &GameVideo::next_snapshot_slot() {
     return m_snapshot_target ? *m_snapshot_target : *m_snapshot_storage;
 }
 
-rust_video::EnhancementsHost GameVideo::enhancements_host() const {
-    const auto *tracker =
-        m_machine.sprites ? &m_machine.sprites->tracker() : nullptr;
-    return {const_cast<RenderEnhancements *>(&m_enhancements), tracker};
-}
-
 void GameVideo::reset() {
-    auto host = enhancements_host();
-    m_video->reset_with(m_machine.graphics_assets.inner(), host);
+    m_video->reset_with(m_machine.graphics_assets.inner(), *m_enhancements);
     next_snapshot_slot().capture_fallback();
     next_snapshot_slot().refresh();
 }
@@ -70,11 +68,11 @@ void GameVideo::render_frame() {
         m.sprites && m.sprites->active() ? m.sprites->presentation() : SpritePresentation{};
     auto rust_presented = rust_presentation(&presentation);
     rust_video::ProbeHost probe{m_probe};
-    auto host = enhancements_host();
+    const auto tracker = m.sprites ? m.sprites->tracker().rust_handle() : 0;
     SceneSnapshot &target = next_snapshot_slot();
     m_video->render_frame(m.graphics_assets.inner(), view_of(m.graphics), view_of(m.control),
-                          view_of(m.palette), m.frame + 1, *rust_presented, probe, host,
-                          target.destination());
+                          view_of(m.palette), m.frame + 1, *rust_presented, probe, *m_enhancements,
+                          tracker, view_of(m.ram), view_of(m.roms.main), target.destination());
     target.refresh();
 }
 
@@ -153,8 +151,7 @@ void GameVideo::raster_sprites(std::span<uint16_t> plane) const {
 }
 
 void GameVideo::report(std::ostream &output) const {
-    m_enhancements.report(output);
-    output << m_video->report();
+    output << m_enhancements->report() << m_video->report();
 }
 
 size_t GameVideo::state_size() const { return m_video->state_size(); }
@@ -179,9 +176,8 @@ void GameVideo::load_state(std::span<const uint8_t> src) {
     if (src.size() != state_size()) throw std::invalid_argument("GameVideo::load_state size mismatch");
     m_video->set_native_pixels(rust::Slice<const uint32_t>(
         m_machine.m_pixels.data(), m_machine.m_pixels.size()));
-    auto host = enhancements_host();
     SceneSnapshot &target = next_snapshot_slot();
-    m_video->load_state(rust::Slice<const uint8_t>(src.data(), src.size()), host,
+    m_video->load_state(rust::Slice<const uint8_t>(src.data(), src.size()), *m_enhancements,
                         target.destination());
     target.refresh();
 }

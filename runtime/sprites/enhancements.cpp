@@ -1,7 +1,6 @@
 #include "sprites/enhancements.hpp"
+#include "generated_config/enhancements.hpp"
 #include "f3rt/game_video.hpp"
-#include "renderer/game/flicker_hold.hpp"
-#include "renderer/game/full_detail.hpp"
 #include <ostream>
 #include <stdexcept>
 #include <string>
@@ -11,15 +10,19 @@ namespace f3rt {
 EnhancementSet::EnhancementSet() : m_inner(rust_sprites::new_enhancement_set()) {
     if (std::string_view(F3RT_DEFAULT_SET) == "commandw") {
         m_inner->push_entry("full-detail", rust_sprites::EnhancementKind::FullDetail);
-        m_entries.push_back({"full-detail", "full_detail", [] {
-                                 return std::make_unique<FullDetailStage>(int(geometry::FIRST_LINE),
-                                                                          int(geometry::HEIGHT));
+        m_entries.push_back({"full-detail", "full_detail", [](rust_video::RenderEnhancements &stages) {
+                                 stages.push_full_detail(int(geometry::FIRST_LINE),
+                                                         int(geometry::HEIGHT));
                              }});
     }
     for (const auto &hold : game_config::flicker_holds) {
         m_inner->push_entry(hold.name, rust_sprites::EnhancementKind::FlickerHold);
         m_entries.push_back({hold.name, "flicker_hold",
-                             [hold] { return std::make_unique<FlickerHoldStage>(hold); }});
+                             [hold](rust_video::RenderEnhancements &stages) {
+                                 stages.push_flicker_hold(
+                                     hold.name, hold.group_class, hold.anchor_class, hold.period,
+                                     hold.follow == game_config::FlickerHold::Follow::Self);
+                             }});
     }
 }
 
@@ -47,14 +50,12 @@ bool EnhancementSet::enabled(std::string_view name, VideoBackend backend) const 
 
 void EnhancementSet::list(std::ostream &out) const { out << m_inner->list(); }
 
-RenderEnhancements EnhancementSet::render(VideoBackend backend) const {
-    std::vector<std::unique_ptr<SpriteStage>> stages;
+rust::Box<rust_video::RenderEnhancements> EnhancementSet::render(VideoBackend backend) const {
+    auto stages = rust_video::new_render_enhancements(game_config::game_frame_counter);
     for (const auto &entry : m_entries) {
-        if (enabled(entry.name, backend)) {
-            stages.push_back(entry.make_stage());
-        }
+        if (enabled(entry.name, backend)) entry.push(*stages);
     }
-    return RenderEnhancements(std::move(stages));
+    return stages;
 }
 
 }

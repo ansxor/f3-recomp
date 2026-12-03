@@ -4,9 +4,8 @@
 #include "f3rt/rom.hpp"
 #include "f3rt/sprite_group.hpp"
 #include "sprites/sprite_system.hpp"
+#include "generated_config/enhancements.hpp"
 #include "sprites/enhancements.hpp"
-#include "renderer/game/flicker_hold.hpp"
-#include "renderer/game/full_detail.hpp"
 #include "renderer/decode.hpp"
 #include "renderer/game/video.hpp"
 #include "renderer/game/scene_snapshot.hpp"
@@ -29,6 +28,7 @@
 #include <vector>
 
 using f3test::fixture;
+namespace rust_video = f3rt::rust_video;
 
 namespace {
 constexpr uint32_t SYNTH_DATA_OFFSET = 0x100;
@@ -132,66 +132,81 @@ std::vector<f3rt::DecodedSpriteEntry> decode(const f3rt::Machine &m,
                                  int(f3rt::geometry::HEIGHT), out, state, false, &presentation);
     return {out.begin(), out.begin() + std::ptrdiff_t(n)};
 }
+
+rust::Vec<rust_video::SceneSprite> rust_sprites(const std::vector<f3rt::SceneSprite> &sprites) {
+    rust::Vec<rust_video::SceneSprite> out;
+    out.reserve(sprites.size());
+    for (const auto &s : sprites) {
+        out.push_back({s.x,        s.y,      s.scale_x, s.scale_y, s.tile,     s.palette,
+                       s.flip_x,   s.flip_y, s.group,   s.group_x, s.group_y, s.group_pc,
+                       s.blend_weight});
+    }
+    return out;
+}
+
+void present(rust_video::RenderEnhancements &stages, f3rt::Machine &m,
+             const f3rt::SpriteGroupTracker &tracker, uint16_t game_frame, bool flipped,
+             std::vector<f3rt::SceneSprite> sprites,
+             rust::Vec<rust_video::SceneSprite> &out) {
+    m.write16(f3rt::game_config::game_frame_counter, game_frame);
+    auto latched = rust_sprites(sprites);
+    stages.present(rust::Slice<const rust_video::SceneSprite>(latched.data(), latched.size()),
+                   tracker.rust_handle(), {m.ram.data(), m.ram.size()},
+                   {m.roms.main.data(), m.roms.main.size()}, flipped, out);
+}
 } // namespace
 
 TEST(FlickerHold, UsesGameFramesAndWrapsTheCounter) {
+    if (f3rt::game_config::game_frame_counter == 0)
+        GTEST_SKIP() << "No configured game frame counter";
     auto m = synth_machine();
     f3rt::SpriteGroupTracker tracker(*m, FLICKER_GROUPS);
-    using Hold = f3rt::game_config::FlickerHold;
-    constexpr Hold config = {"test", 2, 1, 2, Hold::Follow::Self};
-    f3rt::FlickerHoldStage hold(config);
-    f3rt::SpriteStage &stage = hold;
+    auto stages = rust_video::new_render_enhancements(f3rt::game_config::game_frame_counter);
+    stages->push_flicker_hold("test", 2, 1, 2, true);
     const f3rt::SceneSprite shadow{
         .x = 20 * 256, .group = f3rt::pack_group_key(SYNTH_DATA, 2, 0, 0), .group_x = 10 * 256};
     const f3rt::SceneSprite body{.group = f3rt::pack_group_key(SYNTH_DATA, 1, 0, 0)};
-    std::vector sprites{shadow, body};
+    rust::Vec<rust_video::SceneSprite> out;
 
-    stage.present(sprites, f3rt::SpriteFrame{&tracker, 0xffff, false});
-    EXPECT_FLOAT_EQ(sprites[0].blend_weight, 0.5f);
-    EXPECT_FLOAT_EQ(sprites[1].blend_weight, 1.0f);
+    present(*stages, *m, tracker, 0xffff, false, {shadow, body}, out);
+    ASSERT_EQ(out.size(), 2u);
+    EXPECT_FLOAT_EQ(out[0].blend_weight, 0.5f);
+    EXPECT_FLOAT_EQ(out[1].blend_weight, 1.0f);
     m->write16(SYNTH_DATA, 12);
     for (int i = 0; i < 2; ++i) {
-        sprites = {body};
-        stage.present(sprites, f3rt::SpriteFrame{&tracker, 0, false});
-        ASSERT_EQ(sprites.size(), 2u);
-        EXPECT_EQ(sprites[0].group, shadow.group);
-        EXPECT_EQ(sprites[0].x, 22 * 256);
-        EXPECT_FLOAT_EQ(sprites[0].blend_weight, 0.5f);
+        present(*stages, *m, tracker, 0, false, {body}, out);
+        ASSERT_EQ(out.size(), 2u);
+        EXPECT_EQ(out[0].group, shadow.group);
+        EXPECT_EQ(out[0].x, 22 * 256);
+        EXPECT_FLOAT_EQ(out[0].blend_weight, 0.5f);
     }
-    sprites = {body};
-    stage.present(sprites, f3rt::SpriteFrame{&tracker, 1, false});
-    EXPECT_EQ(sprites.size(), 1u);
-    std::ostringstream report;
-    stage.report(report);
-    EXPECT_NE(report.str().find("held_frames=2 drops=1 anchor_missing=0"), std::string::npos);
+    present(*stages, *m, tracker, 1, false, {body}, out);
+    EXPECT_EQ(out.size(), 1u);
+    EXPECT_NE(std::string(stages->report()).find("held_frames=2 drops=1 anchor_missing=0"), std::string::npos);
 }
 
 TEST(FlickerHold, FollowsAnchorAndDropsOnGenerationMismatch) {
+    if (f3rt::game_config::game_frame_counter == 0)
+        GTEST_SKIP() << "No configured game frame counter";
     auto m = synth_machine();
     f3rt::SpriteGroupTracker tracker(*m, FLICKER_GROUPS);
-    using Hold = f3rt::game_config::FlickerHold;
-    constexpr Hold config = {"test", 2, 1, 2, Hold::Follow::Anchor};
-    f3rt::FlickerHoldStage hold(config);
-    f3rt::SpriteStage &stage = hold;
+    auto stages = rust_video::new_render_enhancements(f3rt::game_config::game_frame_counter);
+    stages->push_flicker_hold("test", 2, 1, 2, false);
     const f3rt::SceneSprite shadow{
         .x = 20 * 256, .group = f3rt::pack_group_key(SYNTH_DATA, 2, 0, 0)};
     f3rt::SceneSprite body{
         .group = f3rt::pack_group_key(SYNTH_DATA, 1, 0, 0), .group_x = 70 * 256};
-    std::vector sprites{shadow, body};
+    rust::Vec<rust_video::SceneSprite> out;
 
-    stage.present(sprites, f3rt::SpriteFrame{&tracker, 4, false});
+    present(*stages, *m, tracker, 4, false, {shadow, body}, out);
     body.group_x += 5 * 256;
-    sprites = {body};
-    stage.present(sprites, f3rt::SpriteFrame{&tracker, 5, false});
-    ASSERT_EQ(sprites.size(), 2u);
-    EXPECT_EQ(sprites[0].x, 25 * 256);
+    present(*stages, *m, tracker, 5, false, {body}, out);
+    ASSERT_EQ(out.size(), 2u);
+    EXPECT_EQ(out[0].x, 25 * 256);
     body.group = f3rt::pack_group_key(SYNTH_DATA, 1, 1, 0);
-    sprites = {body};
-    stage.present(sprites, f3rt::SpriteFrame{&tracker, 5, false});
-    EXPECT_EQ(sprites.size(), 1u);
-    std::ostringstream report;
-    stage.report(report);
-    EXPECT_NE(report.str().find("held_frames=1 drops=1 anchor_missing=1"), std::string::npos);
+    present(*stages, *m, tracker, 5, false, {body}, out);
+    EXPECT_EQ(out.size(), 1u);
+    EXPECT_NE(std::string(stages->report()).find("held_frames=1 drops=1 anchor_missing=1"), std::string::npos);
 }
 
 TEST(EnhancementSet, EnabledByDefaultAndLastOverrideWins) {
@@ -501,7 +516,7 @@ TEST(EnhancementSet, ListPrintsKindAndName) {
 namespace {
 std::string render_report(const f3rt::EnhancementSet &enhancements, f3rt::VideoBackend backend) {
     std::ostringstream report;
-    enhancements.render(backend).report(report);
+    report << enhancements.render(backend)->report();
     return report.str();
 }
 } // namespace
@@ -527,8 +542,8 @@ TEST(EnhancementSet, SelectionsFollowEnabledFlags) {
 TEST(EnhancementSet, BackendsMatchConfiguredStages) {
     const f3rt::EnhancementSet enhancements;
     const bool has_full_detail = std::string_view(F3RT_DEFAULT_SET) == "commandw";
-    EXPECT_EQ(enhancements.render(f3rt::VideoBackend::Cpu).empty(), !has_full_detail);
-    EXPECT_EQ(enhancements.render(f3rt::VideoBackend::Gpu).empty(),
+    EXPECT_EQ(enhancements.render(f3rt::VideoBackend::Cpu)->is_empty(), !has_full_detail);
+    EXPECT_EQ(enhancements.render(f3rt::VideoBackend::Gpu)->is_empty(),
               !has_full_detail && std::ranges::empty(f3rt::game_config::flicker_holds));
 }
 
@@ -539,85 +554,24 @@ TEST(EnhancementSet, NamesAreUnique) {
         EXPECT_TRUE(names.insert(entry.name).second) << entry.name;
 }
 
-TEST(RenderEnhancements, RunsStagesInOrderAndResets) {
-    class Stage final : public f3rt::SpriteStage {
-    public:
-        explicit Stage(unsigned digit) : digit(digit) {}
-        void present(std::vector<f3rt::SceneSprite> &sprites, const f3rt::SpriteFrame &) override {
-            sprites.front().tile = sprites.front().tile * 10 + digit;
-            ++frames;
-        }
-        void reset() override { frames = 0; }
-        void report(std::ostream &out) const override { out << digit << '=' << frames << ' '; }
-
-    private:
-        unsigned digit;
-        unsigned frames = 0;
-    };
-
-    std::vector<std::unique_ptr<f3rt::SpriteStage>> stages;
-    stages.push_back(std::make_unique<Stage>(2));
-    stages.push_back(std::make_unique<Stage>(3));
-    f3rt::RenderEnhancements enhancements(std::move(stages));
-    EXPECT_FALSE(enhancements.empty());
-    const std::array latched{f3rt::SceneSprite{.tile = 1}};
-    const f3rt::SpriteFrame frame{nullptr, 4, false};
-
-    enhancements.present(latched, frame);
-    ASSERT_EQ(enhancements.sprites().size(), 1u);
-    EXPECT_EQ(enhancements.sprites().front().tile, 123u);
-    EXPECT_EQ(latched.front().tile, 1u);
-    std::ostringstream ran;
-    enhancements.report(ran);
-    EXPECT_EQ(ran.str(), "2=1 3=1 ");
-
-    enhancements.present(latched, std::nullopt);
-    EXPECT_TRUE(std::ranges::equal(enhancements.sprites(), latched));
-    std::ostringstream reset;
-    enhancements.report(reset);
-    EXPECT_EQ(reset.str(), "2=0 3=0 ");
-
-    enhancements.present(latched, frame);
-    enhancements.reset();
-    EXPECT_TRUE(enhancements.sprites().empty());
-    std::ostringstream cleared;
-    enhancements.report(cleared);
-    EXPECT_EQ(cleared.str(), "2=0 3=0 ");
-}
-
 TEST(FlickerHold, FlipClearsHeldGroupsAndKeepsStats) {
+    if (f3rt::game_config::game_frame_counter == 0)
+        GTEST_SKIP() << "No configured game frame counter";
     auto m = synth_machine();
     f3rt::SpriteGroupTracker tracker(*m, FLICKER_GROUPS);
-    using Hold = f3rt::game_config::FlickerHold;
-    f3rt::FlickerHoldStage hold({"test", 2, 1, 3, Hold::Follow::Anchor});
-    f3rt::SpriteStage &stage = hold;
+    auto stages = rust_video::new_render_enhancements(f3rt::game_config::game_frame_counter);
+    stages->push_flicker_hold("test", 2, 1, 3, false);
     const f3rt::SceneSprite shadow{.tile = 1, .group = f3rt::pack_group_key(SYNTH_DATA, 2, 0, 0)};
     const f3rt::SceneSprite body{.tile = 2, .group = f3rt::pack_group_key(SYNTH_DATA, 1, 0, 0)};
-    std::vector sprites{shadow, body};
-    stage.present(sprites, {&tracker, 4, false});
-    sprites = {body};
-    stage.present(sprites, {&tracker, 5, false});
-    ASSERT_EQ(sprites.size(), 2u);
-    sprites = {body};
-    stage.present(sprites, {&tracker, 6, true});
-    ASSERT_EQ(sprites.size(), 1u);
-    EXPECT_EQ(sprites.front().tile, body.tile);
-    std::ostringstream report;
-    stage.report(report);
-    EXPECT_EQ(report.str(), "flicker hold test: held_frames=1 drops=0 anchor_missing=0\n");
-}
+    rust::Vec<rust_video::SceneSprite> out;
 
-TEST(SpriteFrame, ReadsGameFrameCounter) {
-    constexpr auto counter = f3rt::game_config::game_frame_counter;
-    if (counter == 0) GTEST_SKIP() << "No configured game frame counter";
-    auto m = synth_machine();
-    const f3rt::SpriteGroupTracker tracker(*m, FLICKER_GROUPS);
-    m->write16(counter, 0xfedc);
-    const auto frame = f3rt::SpriteFrame::read(tracker, true);
-    ASSERT_TRUE(frame);
-    EXPECT_EQ(frame->groups, &tracker);
-    EXPECT_EQ(frame->game_frame, 0xfedc);
-    EXPECT_TRUE(frame->flipped);
+    present(*stages, *m, tracker, 4, false, {shadow, body}, out);
+    present(*stages, *m, tracker, 5, false, {body}, out);
+    ASSERT_EQ(out.size(), 2u);
+    present(*stages, *m, tracker, 6, true, {body}, out);
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_EQ(out.front().tile, body.tile);
+    EXPECT_EQ(stages->report(), "flicker hold test: held_frames=1 drops=0 anchor_missing=0\n");
 }
 
 namespace {

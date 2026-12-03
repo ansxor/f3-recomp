@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use crate::config::{Geometry, NATIVE_WIDTH, PixelFormat, SpriteList, VideoConfig};
 use crate::decode::SpritePresentation;
 use crate::game::SceneSprite;
+use crate::game::enhancements::SpriteGroupsView;
 use crate::game::indexed_compositor::{
     IndexedLayout, IndexedOutput, IndexedScratch, IndexedTiles, RowExecution, TileRowTable,
 };
@@ -30,10 +31,16 @@ pub enum VideoStage {
 
 /// Render-only sprite post-processing (`RenderEnhancements` / `SpriteStage`).
 ///
-/// `frame` is `None` when the sprite group tracker could not supply a game frame; stages reset and
-/// the latched list passes through unchanged.
+/// `groups` is `None` when the sprite group tracker could not supply a game frame; stages reset
+/// and the latched list passes through unchanged.
 pub trait SpriteEnhancements {
-    fn present(&mut self, latched: &[SceneSprite], frame: Option<bool>, out: &mut Vec<SceneSprite>);
+    fn present(
+        &mut self,
+        latched: &[SceneSprite],
+        groups: Option<SpriteGroupsView<'_>>,
+        flipped: bool,
+        out: &mut Vec<SceneSprite>,
+    );
     fn reset(&mut self) {}
     fn report(&self, _out: &mut String) {}
 }
@@ -78,9 +85,10 @@ pub struct GameVideo {
     native: Option<NativeCompositor>,
 }
 
-pub struct FrameSpritePresentation<'a, 'e> {
+pub struct FrameSpritePresentation<'a, 'e, 'g> {
     pub decode: SpritePresentation<'a>,
     pub enhancements: Option<&'e mut dyn SpriteEnhancements>,
+    pub groups: Option<SpriteGroupsView<'g>>,
 }
 
 impl GameVideo {
@@ -157,6 +165,7 @@ impl GameVideo {
             FrameSpritePresentation {
                 decode: presentation,
                 enhancements: None,
+                groups: None,
             },
             stage_cb,
             snapshot_target,
@@ -167,13 +176,14 @@ impl GameVideo {
         &mut self,
         vram: &VideoRam<'_>,
         assets: &GraphicsAssets,
-        presentation: FrameSpritePresentation<'_, '_>,
+        presentation: FrameSpritePresentation<'_, '_, '_>,
         stage_cb: Option<&mut dyn FnMut(VideoStage)>,
         snapshot_target: Option<&mut SceneSnapshot>,
     ) {
         let FrameSpritePresentation {
             decode: presentation,
             mut enhancements,
+            groups,
         } = presentation;
         let mut stage_cb = stage_cb;
         enter(&mut stage_cb, VideoStage::Decode);
@@ -187,15 +197,15 @@ impl GameVideo {
             == crate::game::sprites::SpriteLatch::Latched
         {
             match enhancements.as_mut() {
-                Some(e) => self.present_enhancements_external(&mut **e),
-                None => self.present_enhancements(),
+                Some(e) => self.present_enhancements_external(&mut **e, groups),
+                None => self.present_enhancements(groups),
             }
         }
         self.lines.decode(vram, self.sprites.scanout_flipped());
 
         enter(&mut stage_cb, VideoStage::Scene);
         let alt_counts = self.lines.resolve_scene(
-            self.sprites.scanout_flipped(),
+            self.sprites.flipped(),
             &self.tiles,
             &mut self.alt_maps,
             assets.playfield_tiles(),
@@ -216,8 +226,8 @@ impl GameVideo {
             == crate::game::sprites::SpriteLatch::Latched
         {
             match enhancements.as_mut() {
-                Some(e) => self.present_enhancements_external(&mut **e),
-                None => self.present_enhancements(),
+                Some(e) => self.present_enhancements_external(&mut **e, groups),
+                None => self.present_enhancements(groups),
             }
         }
         if self.sprites.presented_valid() {
@@ -227,20 +237,26 @@ impl GameVideo {
         enter(&mut stage_cb, VideoStage::Idle);
     }
 
-    fn present_enhancements(&mut self) {
+    fn present_enhancements(&mut self, groups: Option<SpriteGroupsView<'_>>) {
         if let Some(enhancements) = self.enhancements.as_mut() {
             enhancements.present(
                 self.sprites.presented_sprites(),
-                Some(self.sprites.flipped()),
+                groups,
+                self.sprites.flipped(),
                 &mut self.enhanced,
             );
         }
     }
 
-    fn present_enhancements_external(&mut self, enhancements: &mut dyn SpriteEnhancements) {
+    fn present_enhancements_external(
+        &mut self,
+        enhancements: &mut dyn SpriteEnhancements,
+        groups: Option<SpriteGroupsView<'_>>,
+    ) {
         enhancements.present(
             self.sprites.presented_sprites(),
-            Some(self.sprites.flipped()),
+            groups,
+            self.sprites.flipped(),
             &mut self.enhanced,
         );
     }
@@ -417,9 +433,19 @@ impl GameVideo {
         self.sprites.load_trails(&mut reader)?;
         self.native_pending = false;
         if let Some(enhancements) = external {
-            enhancements.present(self.sprites.presented_sprites(), None, &mut self.enhanced);
+            enhancements.present(
+                self.sprites.presented_sprites(),
+                None,
+                self.sprites.flipped(),
+                &mut self.enhanced,
+            );
         } else if let Some(enhancements) = self.enhancements.as_mut() {
-            enhancements.present(self.sprites.presented_sprites(), None, &mut self.enhanced);
+            enhancements.present(
+                self.sprites.presented_sprites(),
+                None,
+                self.sprites.flipped(),
+                &mut self.enhanced,
+            );
         }
         let Self {
             native_pixels,
@@ -483,10 +509,11 @@ mod tests {
         fn present(
             &mut self,
             latched: &[SceneSprite],
-            frame: Option<bool>,
+            groups: Option<SpriteGroupsView<'_>>,
+            _flipped: bool,
             out: &mut Vec<SceneSprite>,
         ) {
-            assert!(frame.is_some(), "empty tracker is reported as no frame");
+            assert!(groups.is_none(), "no tracker is reported as no frame");
             self.calls += 1;
             out.clear();
             out.extend_from_slice(latched);

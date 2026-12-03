@@ -8,7 +8,6 @@
 #include "renderer/game/scene_snapshot.hpp"
 #include "renderer/game/video.hpp"
 #include "renderer/game/oracle.hpp"
-#include "f3rt/renderer/game/enhancements.hpp"
 #include "sprites/sprite_system.hpp"
 #ifdef F3RT_GPU
 #include "renderer/gpu/video.hpp"

@@ -1,6 +1,5 @@
 #pragma once
 #include "f3rt/game_video.hpp"
-#include "f3rt/renderer/game/enhancements.hpp"
 #include "f3rt_video_cxx/video.h"
 #include "renderer/game/scene.hpp"
 #include "renderer/game/scene_snapshot.hpp"
@@ -14,10 +13,11 @@
 namespace f3rt {
 
 // The game-side frame driver: thin host façade over the Rust `rust_video::GameVideo`, keeping the
-// `Machine`, `VideoProbe` and `RenderEnhancements` (C++ `SpriteStage` plugins) bindings.
+// `Machine` and `VideoProbe` bindings.
 class GameVideo {
 public:
-    explicit GameVideo(Machine &machine, RenderEnhancements enhancements = {});
+    explicit GameVideo(Machine &machine);
+    GameVideo(Machine &machine, rust::Box<rust_video::RenderEnhancements> enhancements);
     GameVideo(const GameVideo &) = delete;
     GameVideo &operator=(const GameVideo &) = delete;
     void reset();
@@ -45,11 +45,10 @@ public:
 private:
     friend class Machine;
     SceneSnapshot &next_snapshot_slot();
-    rust_video::EnhancementsHost enhancements_host() const;
 
     Machine &m_machine;
     VideoProbe *m_probe = nullptr;
-    RenderEnhancements m_enhancements;
+    rust::Box<rust_video::RenderEnhancements> m_enhancements;
     rust::Box<rust_video::GameVideo> m_video;
     std::unique_ptr<SceneSnapshot> m_snapshot_storage;
     SceneSnapshot *m_snapshot_target = nullptr;
