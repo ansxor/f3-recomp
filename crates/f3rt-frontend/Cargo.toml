@@ -1,0 +1,26 @@
+[package]
+name = "f3rt-frontend"
+version = "0.1.0"
+edition = "2024"
+description = "Taito F3 frontend runtime, input mapping, Dear ImGui UI, and motion tool"
+
+[features]
+default = []
+sdl = ["dep:sdl3-sys", "dep:dear-imgui-rs", "dep:dear-imgui-sys"]
+gpu = ["sdl", "f3rt-video/gpu"]
+
+[dependencies]
+f3rt-audio = { path = "../f3rt-audio" }
+f3rt-eeprom = { path = "../f3rt-eeprom" }
+f3rt-machine = { path = "../f3rt-machine" }
+f3rt-sprites = { path = "../f3rt-sprites" }
+f3rt-video = { path = "../f3rt-video" }
+sdl3-sys = { version = "0.7.3", optional = true, default-features = false, features = ["no-link"] }
+dear-imgui-rs = { version = "0.23.0", optional = true, default-features = false, features = ["build-from-source"] }
+dear-imgui-sys = { version = "0.23.0", optional = true, default-features = false, features = ["build-from-source"] }
+
+[build-dependencies]
+cc = "1.11"
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
