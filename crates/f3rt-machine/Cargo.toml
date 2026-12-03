@@ -1,0 +1,20 @@
+[package]
+name = "f3rt-machine"
+version = "0.1.0"
+edition = "2024"
+description = "Taito F3 machine: main 68EC020 CPU ABI, bus map, scheduler, and save states"
+
+[features]
+default = []
+# `F3RT_TRACE_STACKED_SR`: route work-RAM writes through Machine and track the work-RAM offset of
+# every stacked SR low byte. Off by default, exactly like the C++ build option.
+trace_stacked_sr = []
+
+[dependencies]
+f3rt-audio = { path = "../f3rt-audio" }
+f3rt-eeprom = { path = "../f3rt-eeprom" }
+f3rt-sprites = { path = "../f3rt-sprites" }
+f3rt-video = { path = "../f3rt-video" }
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
