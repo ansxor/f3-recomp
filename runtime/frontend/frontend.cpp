@@ -655,7 +655,7 @@ int main(int argc, char **argv) try {
         if (!oracle_verifier) return;
         oracle_verifier->step(m);
         oracle_verifier->compare_composite(m.game_video->scene_snapshot(), m.graphics_assets,
-                                           m.frame);
+                                           m.frame());
     };
     auto reset_oracle = [&] {
         if (oracle_verifier) oracle_verifier->reset();
@@ -676,8 +676,10 @@ int main(int argc, char **argv) try {
                                  float(frame_width), float(frame_height)};
     if (!eeprom.empty()) m.load_eeprom(eeprom);
 #ifdef F3RT_GENERATED
-    if (!f3_generated_register(&m.cpu))
-        throw std::runtime_error("Generated block registration failed");
+    if (!f3_generated_register(m.cpu_ptr())) {
+        const std::string detail = m.take_last_error();
+        throw std::runtime_error(detail.empty() ? "Generated block registration failed" : detail);
+    }
 #else
     throw std::runtime_error("This binary was built without F3_GENERATED_DIR");
 #endif
@@ -843,7 +845,7 @@ int main(int argc, char **argv) try {
             if (sdl.audio) check(SDL_ClearAudioStream(sdl.audio));
             audio_pacer.reset();
         }
-        executed_frames = m.frame;
+        executed_frames = m.frame();
         std::cout << "fast_boot frames=" << boot_result.frames << " ms=" << boot_result.ms
                   << " source=" << boot_result.source << " eeprom=" << boot_result.eeprom << '\n';
     }
@@ -910,7 +912,7 @@ int main(int argc, char **argv) try {
     uint32_t netplay_match_frame = 0, next_netplay_local_frame = 0;
     auto fill_snapshot = [&](f3rt::FrameSnapshot &s,
                              std::chrono::steady_clock::time_point scheduled) {
-        s.frame = m.frame;
+        s.frame = m.frame();
         s.epoch = epoch;
         s.scale = emu_scale;
         s.start = scheduled;
@@ -918,7 +920,7 @@ int main(int argc, char **argv) try {
             const auto &pixels = m.native_pixels();
             s.pixels.assign(pixels.begin(), pixels.end());
         }
-        link.frame.store(m.frame, std::memory_order_relaxed);
+        link.frame.store(m.frame(), std::memory_order_relaxed);
     };
     // A slot (and GPU capture buffer) the presenter cannot be reading, installed as the capture target. Anything that
     // redraws the capture (frames, state loads) must start here, or it rewrites the buffer the presenter holds.
@@ -940,7 +942,7 @@ int main(int argc, char **argv) try {
     // Restores the lobby-trigger snapshot and runs input-0 local frames to the in_versus edge: the exact frame
     // capture_sync/apply_sync fire on. No lobby_hold_frame / on_match_frame here (identical on both peers).
     auto sync_to_edge = [&]() {
-        netplay_meta.lobby_hold_frames = m.frame - netplay_meta.trigger_machine_frame;
+        netplay_meta.lobby_hold_frames = m.frame() - netplay_meta.trigger_machine_frame;
         netplay_meta.lobby_hold_ms = std::chrono::duration<double, std::milli>(
                                          std::chrono::steady_clock::now() - netplay_trigger_time)
                                          .count();
@@ -954,7 +956,7 @@ int main(int argc, char **argv) try {
             m.run_frame();
             verify_frame();
         }
-        netplay_meta.edge_machine_frame = netplay_meta.sync_machine_frame = m.frame;
+        netplay_meta.edge_machine_frame = netplay_meta.sync_machine_frame = m.frame();
         // From here until GO the machine must not run a single frame (see `halted` in the loop).
         netplay_state_sync_done = true;
         publish_jump(slot);
@@ -1129,9 +1131,9 @@ int main(int argc, char **argv) try {
                 netplay_recorder = std::make_unique<f3rt::netplay::MatchRecorder>(netplay_hook);
                 netplay_recorder->meta = netplay_meta;
                 netplay_recorder->begin_match(m, netplay_session->seed());
-                const auto frames_between = m.frame - netplay_meta.sync_machine_frame;
+                const auto frames_between = m.frame() - netplay_meta.sync_machine_frame;
                 std::cout << "NETPLAY_RUNNING match_frame=" << netplay_match_frame
-                          << " machine_frame=" << m.frame
+                          << " machine_frame=" << m.frame()
                           << " sync_machine_frame=" << netplay_meta.sync_machine_frame
                           << " frames_between_sync_and_start=" << frames_between << '\n'
                           << std::flush;
@@ -1227,7 +1229,7 @@ int main(int argc, char **argv) try {
     auto finish_frame = [&](f3rt::FrameSnapshot *slot,
                             std::chrono::steady_clock::time_point scheduled) {
         ++executed_frames;
-        if (entry_watch) entry_watch->frame(m.frame);
+        if (entry_watch) entry_watch->frame(m.frame());
         if (slot) {
             // Predicted next deadline, so the video thread's wake-up for this publish already knows when to sample input.
             if (pace)
@@ -1240,7 +1242,7 @@ int main(int argc, char **argv) try {
             }
             link.publish(true, compare_gpu);
         }
-        if (!dumpdir.empty() && m.frame >= dump_start && (m.frame - dump_start) % dump_every == 0)
+        if (!dumpdir.empty() && m.frame() >= dump_start && (m.frame() - dump_start) % dump_every == 0)
             f3rt::dump_machine(m, dumpdir);
         size_t count;
         while ((count = m.audio_render_ready(samples.data(), samples.size() / 2)) != 0)
@@ -1266,17 +1268,17 @@ int main(int argc, char **argv) try {
                 for (unsigned p = 0; p < local.size(); ++p)
                     local[p] = link.input[p].load(std::memory_order_relaxed);
             if (input_script) {
-                const auto scripted = input_script->words(m.frame + 1);
+                const auto scripted = input_script->words(m.frame() + 1);
                 for (unsigned p = 0; p < local.size(); ++p) local[p] |= scripted[p];
             }
         }
         f3rt::FrameSnapshot *slot = begin_unpublished();
         const auto scheduled = pace ? next_frame : std::chrono::steady_clock::now();
         f3rt::apply_local_inputs(m, local);
-        if (!in_lobby && input_script) input_script->poke(m, m.frame + 1);
+        if (!in_lobby && input_script) input_script->poke(m, m.frame() + 1);
         if (in_lobby && has_hold) netplay_hook->lobby_hold_frame(m);
         if (!m.run_frame())
-            throw std::runtime_error("CPU halted at " + std::to_string(m.cpu.pc));
+            throw std::runtime_error("CPU halted at " + std::to_string(m.cpu().pc));
         verify_frame();
         if (in_lobby && has_hold) netplay_hook->lobby_hold_frame(m);
         finish_frame(slot, scheduled);
@@ -1288,7 +1290,7 @@ int main(int argc, char **argv) try {
             f3rt::LocalInputWord word = 0;
             if (!link.chat_open.load(std::memory_order_relaxed)) {
                 if (!headless) word = link.input[0].load(std::memory_order_relaxed);
-                if (input_script) word |= input_script->words(m.frame + 1)[0];
+                if (input_script) word |= input_script->words(m.frame() + 1)[0];
             }
             netplay_session->submit_local(next_netplay_local_frame, word);
             ++next_netplay_local_frame;
@@ -1305,7 +1307,7 @@ int main(int argc, char **argv) try {
         const auto scheduled = pace ? next_frame : now;
         if (!step_lockstep_frame(m, *netplay_session, netplay_match_frame, netplay_hook, 60,
                                  netplay_recorder.get()))
-            throw std::runtime_error("CPU halted at " + std::to_string(m.cpu.pc));
+            throw std::runtime_error("CPU halted at " + std::to_string(m.cpu().pc));
         verify_frame();
         ++netplay_match_frame;
         finish_frame(slot, scheduled);
@@ -1323,7 +1325,7 @@ int main(int argc, char **argv) try {
             netplay_trigger_snapshot.resize(m.state_size());
             m.save_state(netplay_trigger_snapshot);
             netplay_meta = {};
-            netplay_meta.trigger_machine_frame = m.frame;
+            netplay_meta.trigger_machine_frame = m.frame();
             netplay_trigger_time = std::chrono::steady_clock::now();
             netplay_lobby_active = true;
             if (netplay_hook->lobby_hold_begin) netplay_hook->lobby_hold_begin(m);
@@ -1376,7 +1378,7 @@ int main(int argc, char **argv) try {
             check_trigger(stepped);
             if (stepped)
                 for (const auto &[frame, text] : chat_send_frames)
-                    if (m.frame == frame && netplay_session) netplay_session->send_chat(text);
+                    if (m.frame() == frame && netplay_session) netplay_session->send_chat(text);
             net.in_session = netplay_session != nullptr;
             if (net != net_sent || !net.chat.empty()) {
                 link.publish_net(net);
@@ -1873,11 +1875,11 @@ int main(int argc, char **argv) try {
     if (m.game_video) m.game_video->report(std::cout);
     if (m.sprites) m.sprites->write_summary(std::cout);
     profile.flush();
-    std::cout << "set=" << set << " frames=" << m.frame << " pc=0x" << std::hex << m.cpu.pc
+    std::cout << "set=" << set << " frames=" << m.frame() << " pc=0x" << std::hex << m.cpu().pc
               << " frame_crc=0x"
               << f3rt::crc32(reinterpret_cast<const uint8_t *>(m.native_pixels().data()),
                              m.native_pixels().size() * 4)
-              << std::dec << " steps=" << m.cpu.steps << " native_blocks=" << m.native_blocks
+              << std::dec << " steps=" << m.cpu().steps << " native_blocks=" << m.native_blocks()
               << " audio_frames=" << audio_frames << " audio_peak=" << audio_peak
               << " nonzero_samples=" << nonzero_samples << '\n';
     if (oracle_verifier) oracle_verifier->report(std::cout);

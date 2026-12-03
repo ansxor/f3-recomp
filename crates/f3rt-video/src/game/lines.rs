@@ -656,6 +656,16 @@ impl GameLines {
         Ok(())
     }
 
+    pub fn validate_state(&self, reader: &mut StateReader<'_>) -> Result<(), String> {
+        for _ in 0..self.lines.len() {
+            let _ = reader.read_canonical::<CanonicalLineParams>()?;
+        }
+        for _ in 0..self.rows.len() {
+            let _ = reader.read_canonical::<CanonicalSceneRow>()?;
+        }
+        Ok(())
+    }
+
     pub fn load_state(&mut self, reader: &mut StateReader<'_>) -> Result<(), String> {
         self.forget_decode();
         for line in &mut self.lines {

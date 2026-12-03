@@ -90,8 +90,8 @@ std::unique_ptr<f3rt::Machine> g_shared_machine;
 f3rt::Machine &shared_machine() {
     if (!g_shared_machine) {
         g_shared_machine = std::make_unique<f3rt::Machine>(fixture());
-        for (size_t i = 0; i < g_shared_machine->ram.size(); ++i)
-            g_shared_machine->ram[i] = uint8_t(i * 37 + 11);
+        for (size_t i = 0; i < g_shared_machine->ram().size(); ++i)
+            g_shared_machine->ram()[i] = uint8_t(i * 37 + 11);
     }
     return *g_shared_machine;
 }
@@ -111,23 +111,23 @@ protected:
 
 TEST(Cpu, NativeLookup) {
     auto m = make_machine();
-    auto &cpu = m->cpu;
+    auto &cpu = m->cpu();
     const auto hit = [&](uint32_t pc, uint32_t value) {
         cpu.pc = pc;
         cpu.sr = 0x2700;
         cpu.d[0] = 0;
-        const auto count = m->native_blocks;
+        const auto count = m->native_blocks();
         EXPECT_TRUE(f3_dispatch(&cpu) && cpu.pc == pc + 2 && cpu.d[0] == value &&
-                    m->native_blocks == count + 1)
+                    m->native_blocks() == count + 1)
             << "Indexed dispatch executes the correct registered entry";
     };
     const auto miss = [&](uint32_t pc) {
         cpu.pc = pc;
         cpu.sr = 0x2700;
-        const auto count = m->native_blocks;
+        const auto count = m->native_blocks();
         const bool rejected = !f3_dispatch(&cpu) &&
                               m->last_error().find("Untranslated") != std::string::npos;
-        EXPECT_TRUE(rejected && cpu.pc == pc && m->native_blocks == count)
+        EXPECT_TRUE(rejected && cpu.pc == pc && m->native_blocks() == count)
             << "Page gaps, odd PCs and aliases must not execute a nearby entry";
     };
     const f3_block sparse[] = {{NATIVE_SPARSE_0, native}, {NATIVE_SPARSE_1, native_other},
@@ -182,10 +182,10 @@ TEST(Cpu, WideBusBoundaries) {
         for (size_t i = 0; i < region.size(); ++i) region[i] = uint8_t(i * 37 + 11);
     };
     seed(m->main_rom());
-    seed(m->ram);
-    seed(m->palette);
-    seed(m->graphics);
-    seed(m->shared);
+    seed(m->ram());
+    seed(m->palette());
+    seed(m->graphics());
+    seed(m->shared());
     std::vector<uint8_t> wide_state(m->state_size());
     m->save_state(wide_state);
     std::vector<uint8_t> bytes_state = wide_state;
@@ -235,51 +235,51 @@ TEST(Cpu, WideBusBoundaries) {
 TEST_F(CpuTest, MainRomBindingAndColdReset) {
     const std::span<uint8_t> rom = m_m->main_rom();
     const uint32_t main_crc = f3rt::crc32(rom.data(), rom.size());
-    EXPECT_TRUE(f3_validate_main_rom(&m_m->cpu, rom.size(), main_crc))
+    EXPECT_TRUE(f3_validate_main_rom(&m_m->cpu(), rom.size(), main_crc))
         << "Native main image binding accepts the loaded revision";
     m_m->main_rom()[ROM_PROBE_OFFSET] = 1;
-    EXPECT_FALSE(f3_validate_main_rom(&m_m->cpu, rom.size(), main_crc))
+    EXPECT_FALSE(f3_validate_main_rom(&m_m->cpu(), rom.size(), main_crc))
         << "Wrong native image is rejected before dispatch registration";
     EXPECT_NE(m_m->last_error().find("mismatch"), std::string::npos);
     m_m->main_rom()[ROM_PROBE_OFFSET] = 0;
-    EXPECT_FALSE(f3_validate_main_rom(&m_m->cpu, 0x100000, main_crc))
+    EXPECT_FALSE(f3_validate_main_rom(&m_m->cpu(), 0x100000, main_crc))
         << "Native image length is bound even when its CRC matches";
     EXPECT_NE(m_m->last_error().find("mismatch"), std::string::npos);
     m_m->reset();
-    EXPECT_TRUE(m_m->cpu.steps == 0 && m_m->cpu.pc == TEST_RESET_PC && m_m->cpu.d[0] == 0)
+    EXPECT_TRUE(m_m->cpu().steps == 0 && m_m->cpu().pc == TEST_RESET_PC && m_m->cpu().d[0] == 0)
         << "Cold reset does not execute the first opcode";
-    EXPECT_EQ(m_m->cpu.dispatch_deadline, 0) << "Reset requires a fresh scheduling boundary";
+    EXPECT_EQ(m_m->cpu().dispatch_deadline, 0) << "Reset requires a fresh scheduling boundary";
 }
 
 TEST_F(CpuTest, EventSchedule) {
-    auto &cpu = m_m->cpu;
+    auto &cpu = m_m->cpu();
     cpu.sr = 0x2700; // Masked: requested IRQs stay pending for inspection.
     EXPECT_TRUE(m_m->boundary() == 0 && cpu.dispatch_deadline == cpu.steps + f3rt::Machine::SLICE_STEPS)
         << "A running CPU gets one slice of steps before the next event";
-    EXPECT_TRUE(m_m->frame == 0 && m_m->pending_irqs == 0) << "Running code does not move device time";
+    EXPECT_TRUE(m_m->frame() == 0 && m_m->pending_irqs() == 0) << "Running code does not move device time";
     f3_idle(&cpu);
     EXPECT_EQ(cpu.dispatch_deadline, 0) << "An idle loop ends the slice at once";
     EXPECT_NE(m_m->boundary(), 0) << "An idle CPU advances to the next event";
-    EXPECT_TRUE(m_m->frame == 1 && m_m->pending_irqs == (1 << 2))
+    EXPECT_TRUE(m_m->frame() == 1 && m_m->pending_irqs() == (1 << 2))
         << "The first event is vblank: it renders and requests IRQ2";
     EXPECT_EQ(m_m->boundary(), 0) << "Idling is consumed by one event";
     f3_idle(&cpu);
     m_m->boundary();
-    EXPECT_TRUE(m_m->frame == 1 && m_m->pending_irqs == ((1 << 2) | (1 << 3)))
+    EXPECT_TRUE(m_m->frame() == 1 && m_m->pending_irqs() == ((1 << 2) | (1 << 3)))
         << "The next event after vblank is IRQ3";
-    m_m->pending_irqs = 0;
+    m_m->set_pending_irqs(0);
     cpu.steps = cpu.dispatch_deadline = 0;
     m_m->boundary();
     cpu.steps = cpu.dispatch_deadline;
     EXPECT_NE(m_m->boundary(), 0) << "An exhausted slice forces the next event";
-    EXPECT_TRUE(m_m->frame == 2 && m_m->pending_irqs == (1 << 2)) << "Second vblank";
+    EXPECT_TRUE(m_m->frame() == 2 && m_m->pending_irqs() == (1 << 2)) << "Second vblank";
     cpu.stopped = 1;
     EXPECT_NE(m_m->boundary(), 0) << "STOP advances to the next event";
-    EXPECT_EQ(m_m->pending_irqs, (1 << 2) | (1 << 3)) << "STOP waits for IRQ3";
+    EXPECT_EQ(m_m->pending_irqs(), (1 << 2) | (1 << 3)) << "STOP waits for IRQ3";
 }
 
 TEST_F(CpuTest, IdleYieldsToPendingIrq) {
-    auto &cpu = m_m->cpu;
+    auto &cpu = m_m->cpu();
     cpu.usp = WORK_USP;
     cpu.ssp = WORK_STACK_TOP;
     cpu.a[7] = WORK_USP;
@@ -289,32 +289,32 @@ TEST_F(CpuTest, IdleYieldsToPendingIrq) {
     cpu.pc = TEST_RESET_PC;
     f3_idle(&cpu);
     EXPECT_NE(m_m->boundary(), 0) << "Idle reaches vblank";
-    EXPECT_EQ(m_m->frame, 1u);
+    EXPECT_EQ(m_m->frame(), 1u);
     EXPECT_NE(m_m->boundary(), 0) << "The requested IRQ2 is taken at the next boundary";
-    EXPECT_TRUE(cpu.pc == WORK_IRQ_HANDLER && m_m->frame == 1)
+    EXPECT_TRUE(cpu.pc == WORK_IRQ_HANDLER && m_m->frame() == 1)
         << "Taking the interrupt does not advance device time";
 }
 
 TEST_F(CpuTest, TrapFrames) {
-    const auto old_vbr = m_m->cpu.vbr;
+    const auto old_vbr = m_m->cpu().vbr;
     for (unsigned trap = 0; trap < 16; ++trap) {
         {
-            m_m->cpu.pc = WORK_TRAP_CODE;
-            m_m->cpu.sr = 0x2700;
-            m_m->cpu.a[7] = WORK_STACK_TOP;
-            m_m->cpu.vbr = f3rt::RAM_BASE;
+            m_m->cpu().pc = WORK_TRAP_CODE;
+            m_m->cpu().sr = 0x2700;
+            m_m->cpu().a[7] = WORK_STACK_TOP;
+            m_m->cpu().vbr = f3rt::RAM_BASE;
             m_m->write16(WORK_TRAP_CODE, uint16_t(0x4e40 | trap));
-            m_m->write32(m_m->cpu.vbr + (32 + trap) * 4, WORK_TRAP_HANDLER);
-            f3_exception(&m_m->cpu, 32 + trap, WORK_TRAP_CODE + 2);
-            EXPECT_EQ(m_m->cpu.pc, WORK_TRAP_HANDLER) << "TRAP #n enters its vector";
-            EXPECT_TRUE(m_m->cpu.a[7] == WORK_EXCEPTION_SP &&
-                        m_m->read16(m_m->cpu.a[7]) == 0x2700 &&
-                        m_m->read32(m_m->cpu.a[7] + 2) == WORK_TRAP_CODE + 2 &&
-                        m_m->read16(m_m->cpu.a[7] + 6) == (32 + trap) * 4)
+            m_m->write32(m_m->cpu().vbr + (32 + trap) * 4, WORK_TRAP_HANDLER);
+            f3_exception(&m_m->cpu(), 32 + trap, WORK_TRAP_CODE + 2);
+            EXPECT_EQ(m_m->cpu().pc, WORK_TRAP_HANDLER) << "TRAP #n enters its vector";
+            EXPECT_TRUE(m_m->cpu().a[7] == WORK_EXCEPTION_SP &&
+                        m_m->read16(m_m->cpu().a[7]) == 0x2700 &&
+                        m_m->read32(m_m->cpu().a[7] + 2) == WORK_TRAP_CODE + 2 &&
+                        m_m->read16(m_m->cpu().a[7] + 6) == (32 + trap) * 4)
                 << "TRAP #n stacks the resume PC in a format-0 frame";
         }
     }
-    m_m->cpu.vbr = old_vbr;
+    m_m->cpu().vbr = old_vbr;
 }
 
 TEST_F(CpuTest, WorkRamAndRomMemory) {
@@ -330,7 +330,7 @@ TEST_F(CpuTest, WorkRamAndRomMemory) {
 }
 
 TEST_F(CpuTest, SrMaskAndWatchdogArming) {
-    auto &cpu = m_m->cpu;
+    auto &cpu = m_m->cpu();
     cpu.usp = WORK_USP;
     cpu.a[7] = WORK_STACK_TOP;
     cpu.sr = 0x2600;
@@ -350,7 +350,7 @@ TEST_F(CpuTest, SrMaskAndWatchdogArming) {
 }
 
 TEST_F(CpuTest, IrqRedirectAndFrame) {
-    auto &cpu = m_m->cpu;
+    auto &cpu = m_m->cpu();
     cpu.usp = WORK_USP;
     cpu.ssp = WORK_STACK_TOP;
     cpu.a[7] = WORK_USP;
@@ -359,7 +359,7 @@ TEST_F(CpuTest, IrqRedirectAndFrame) {
     cpu.vbr = f3rt::RAM_BASE;
     cpu.pc = TEST_RESET_PC;
     cpu.stopped = 1;
-    m_m->pending_irqs = 1 << 2;
+    m_m->set_pending_irqs(1 << 2);
     EXPECT_NE(f3_boundary(&cpu), 0) << "IRQ redirects boundary";
     EXPECT_TRUE(cpu.pc == WORK_IRQ_HANDLER && !cpu.stopped && (cpu.sr & 0x2700) == 0x2200)
         << "IRQ releases STOP and raises mask";
@@ -370,7 +370,7 @@ TEST_F(CpuTest, IrqRedirectAndFrame) {
 }
 
 TEST_F(CpuTest, ExceptionFrames) {
-    auto &cpu = m_m->cpu;
+    auto &cpu = m_m->cpu();
     cpu.vbr = f3rt::RAM_BASE;
     cpu.a[7] = WORK_EXCEPTION_SP;
     m_m->write32(cpu.vbr + 5 * 4, WORK_RTE_HANDLER);
@@ -387,7 +387,7 @@ TEST_F(CpuTest, NativeRamDispatchRequiresMatchingPayload) {
     const uint8_t payload[] = {0xab, 0xcd, 0x4e, 0x75};
     const f3_ram_code_range ranges[] = {{destination, sizeof(payload), payload}};
     const f3_block blocks[] = {{entry, native}};
-    auto &cpu = m_m->cpu;
+    auto &cpu = m_m->cpu();
     cpu.sr = 0x2700;
     ASSERT_TRUE(f3_register_blocks(&cpu, blocks, 1));
     ASSERT_TRUE(f3_register_ram_code(&cpu, ranges, 1));
@@ -405,7 +405,7 @@ TEST_F(CpuTest, NativeRamDispatchRequiresMatchingPayload) {
 }
 
 TEST_F(CpuTest, NativeDispatchFallbackAndExclusions) {
-    auto &cpu = m_m->cpu;
+    auto &cpu = m_m->cpu();
     const f3_block blocks[] = {{TEST_RESET_PC, native}};
     EXPECT_EQ(f3_register_blocks(&cpu, blocks, 1), 1) << "Valid block table";
     cpu.pc = TEST_RESET_PC;
@@ -451,7 +451,7 @@ TEST_F(CpuTest, NativeDispatchFallbackAndExclusions) {
 }
 
 TEST_F(CpuTest, WatchdogWholeBoardReset) {
-    auto &cpu = m_m->cpu;
+    auto &cpu = m_m->cpu();
     cpu.sr = 0x2700;
     m_m->write8(f3rt::WATCHDOG, 0); // Kicked at device time zero.
     // The first event at or past three seconds of device time: a vblank or the IRQ3 that follows one.
@@ -466,11 +466,11 @@ TEST_F(CpuTest, WatchdogWholeBoardReset) {
         ++expected_frame;
     m_m->audio_set_reset(false);
     cpu.pc = WORK_IRQ_HANDLER;
-    while (cpu.pc != TEST_RESET_PC && m_m->frame <= expected_frame) {
+    while (cpu.pc != TEST_RESET_PC && m_m->frame() <= expected_frame) {
         f3_idle(&cpu);
         m_m->boundary();
     }
-    EXPECT_TRUE(cpu.pc == TEST_RESET_PC && m_m->frame == expected_frame)
+    EXPECT_TRUE(cpu.pc == TEST_RESET_PC && m_m->frame() == expected_frame)
         << "Watchdog expiry resets the board at the first event past its deadline";
     EXPECT_EQ(cpu.dispatch_deadline, 0) << "Watchdog reset invalidates the native deadline";
 }

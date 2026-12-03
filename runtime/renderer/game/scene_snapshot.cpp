@@ -1,5 +1,6 @@
 #include "renderer/game/scene_snapshot.hpp"
 #include "f3rt/rom.hpp"
+#include "renderer/game/video.hpp"
 #include <algorithm>
 #include <stdexcept>
 
@@ -67,7 +68,7 @@ SceneSnapshot::SceneSnapshot(const SceneSnapshot &other)
       pen_mask(other.pen_mask), flipped(other.flipped), sprite_flipped(other.sprite_flipped),
       sprite_trail_seed(other.sprite_trail_seed), fallback(other.fallback),
       native_pixels(other.native_pixels), m_inner(other.m_inner->clone_scene_snapshot()),
-      m_mirror_dirty(other.m_mirror_dirty) {}
+      m_rust_authoritative(other.m_rust_authoritative) {}
 
 SceneSnapshot &SceneSnapshot::operator=(const SceneSnapshot &other) {
     if (this == &other) return *this;
@@ -83,12 +84,15 @@ SceneSnapshot &SceneSnapshot::operator=(const SceneSnapshot &other) {
     sprite_trail_seed = other.sprite_trail_seed;
     fallback = other.fallback;
     native_pixels = other.native_pixels;
-    m_inner = other.m_inner->clone_scene_snapshot();
-    m_mirror_dirty = other.m_mirror_dirty;
+    // Mutate `m_inner` in place so any registered `SnapshotSlot` pointer remains valid.
+    m_inner->copy_from(*other.m_inner);
+    m_rust_authoritative = other.m_rust_authoritative;
     return *this;
 }
 
-SceneSnapshot::~SceneSnapshot() = default;
+SceneSnapshot::~SceneSnapshot() {
+    if (m_owner) m_owner->detach_snapshot_target(this);
+}
 
 void SceneSnapshot::refresh() const {
     auto &self = const_cast<SceneSnapshot &>(*this);
@@ -106,7 +110,7 @@ void SceneSnapshot::refresh() const {
     if (meta.fallback)
         m_inner->export_native(
             rust::Slice<uint32_t>(self.native_pixels.data(), self.native_pixels.size()));
-    self.m_mirror_dirty = false;
+    self.m_rust_authoritative = false;
 }
 
 void SceneSnapshot::flush() const {
@@ -127,15 +131,16 @@ void SceneSnapshot::flush() const {
     if (self.fallback)
         m_inner->import_native(
             rust::Slice<const uint32_t>(self.native_pixels.data(), self.native_pixels.size()));
-    self.m_mirror_dirty = false;
+    self.m_rust_authoritative = false;
 }
 
 const rust_video::SceneSnapshot &SceneSnapshot::inner() const {
-    flush();
+    if (!m_rust_authoritative) flush();
     return *m_inner;
 }
 
 std::span<const SceneSprite> SceneSnapshot::sprite_list() const {
+    if (m_rust_authoritative) refresh();
     return {sprites.data(), sprite_count};
 }
 
@@ -144,16 +149,18 @@ std::span<const SceneSprite> SceneSnapshot::sprite_list(SpriteList list) const {
 }
 
 std::span<const SceneSprite> SceneSnapshot::canonical_sprite_list() const {
+    if (m_rust_authoritative) refresh();
     return {canonical_sprites.data(), canonical_sprite_count};
 }
 
 bool SceneSnapshot::presents_enhanced_sprites() const {
+    if (m_rust_authoritative) refresh();
     return !fallback && (!std::ranges::equal(sprite_list(), canonical_sprite_list()) ||
                          std::ranges::any_of(sprite_list(), &SceneSprite::weighted));
 }
 
 unsigned SceneSnapshot::sprite_count_for(SpriteList list) const {
-    flush();
+    if (!m_rust_authoritative) flush();
     return unsigned(m_inner->sprite_count(rust_list(list)));
 }
 
@@ -173,11 +180,14 @@ ScenePixel SceneSnapshot::text_pixel(int x, int y, bool flipped) const {
 }
 
 unsigned SceneSnapshot::trail_len() const {
-    flush();
+    if (!m_rust_authoritative) flush();
     return unsigned(m_inner->trail_len());
 }
 
-bool SceneSnapshot::fallback_frame() const { return fallback; }
+bool SceneSnapshot::fallback_frame() const {
+    if (m_rust_authoritative) refresh();
+    return fallback;
+}
 
 SceneSnapshot &SceneSnapshot::capture_fallback(std::span<const uint32_t> native) {
     fallback = true;
@@ -199,7 +209,7 @@ void SceneSnapshot::compose(std::span<uint32_t> output, size_t stride, PixelForm
     const GameVideoOptions options{1, border};
     if (stride < options.width() || output.size() < stride * options.height())
         throw std::runtime_error("Incomplete indexed frame render buffers");
-    flush();
+    if (!m_rust_authoritative) flush();
     m_inner->compose(rust::Slice<uint32_t>(output.data(), output.size()), stride,
                      rust_format(format), border, assets.inner(), rust_list(list));
 }

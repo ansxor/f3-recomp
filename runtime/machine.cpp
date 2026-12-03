@@ -45,52 +45,147 @@ rust::Box<rust_machine::Machine> make_inner(const RomSet &roms) {
     }
 }
 
-template <typename T> std::span<T> view(uintptr_t address, size_t count) {
-    return {reinterpret_cast<T *>(address), count};
-}
-
-extern "C" void inspect_scanout_trampoline(void *userdata, uint32_t *pixels, size_t count) {
-    auto *machine = static_cast<Machine *>(userdata);
-    if (machine->inspect_scanout)
-        machine->inspect_scanout(std::span<uint32_t>(pixels, count));
+extern "C" void inspect_scanout_trampoline(void *userdata, const uint8_t *palette,
+                                           size_t palette_len, const uint8_t *graphics,
+                                           size_t graphics_len, const uint8_t *control,
+                                           size_t control_len, uint32_t *pixels,
+                                           size_t pixels_len) noexcept {
+    static_cast<Machine *>(userdata)->invoke_inspect_scanout(
+        ScanoutFrame{{palette, palette_len},
+                     {graphics, graphics_len},
+                     {control, control_len},
+                     {pixels, pixels_len}});
 }
 
 } // namespace
 
 Machine::Machine(RomSet set)
     : m_inner(make_inner(set)),
-      cpu(*reinterpret_cast<f3_cpu *>(m_inner->cpu_addr())),
-      ram(view<uint8_t>(m_inner->ram_addr(), 0x20000)),
-      palette(view<uint8_t>(m_inner->palette_addr(), 0x8000)),
-      graphics(view<uint8_t>(m_inner->graphics_addr(), 0x40000)),
-      control(view<uint8_t>(m_inner->control_addr(), 0x20)),
-      shared(view<uint8_t>(m_inner->shared_addr(), 0x800)),
       roms(std::move(set)),
       graphics_assets(*reinterpret_cast<const rust_video::GraphicsAssets *>(
-          m_inner->graphics_assets_addr())),
-      inputs(view<uint32_t>(m_inner->inputs_addr(), 6)),
-      system_inputs(*reinterpret_cast<uint8_t *>(m_inner->system_inputs_addr())),
-      coin_count(view<uint64_t>(m_inner->coin_count_addr(), 4)),
-      timer_control(*reinterpret_cast<uint16_t *>(m_inner->timer_control_addr())),
-      frame(*reinterpret_cast<uint64_t *>(m_inner->frame_addr())),
-      pending_irqs(*reinterpret_cast<uint8_t *>(m_inner->pending_irqs_addr())),
-      native_blocks(*reinterpret_cast<uint64_t *>(m_inner->native_blocks_addr())) {
-    // The Rust machine owns the ROM bytes now; keep only the metadata the host still reads.
-    roms.main.clear();
-    roms.sprites.clear();
-    roms.sprites_hi.clear();
-    roms.tiles.clear();
-    roms.tiles_hi.clear();
-    roms.sound.clear();
-    roms.samples.clear();
+          m_inner->graphics_assets_addr())) {
+    // The Rust machine owns the ROM bytes now; release host vector capacity too.
+    std::vector<uint8_t>().swap(roms.main);
+    std::vector<uint8_t>().swap(roms.sprites);
+    std::vector<uint8_t>().swap(roms.sprites_hi);
+    std::vector<uint8_t>().swap(roms.tiles);
+    std::vector<uint8_t>().swap(roms.tiles_hi);
+    std::vector<uint8_t>().swap(roms.sound);
+    std::vector<uint8_t>().swap(roms.samples);
+    std::vector<uint8_t>().swap(roms.factory_eeprom);
     for (size_t i = 0; i < m_rom_crcs.size(); ++i) m_rom_crcs[i] = 0;
     const rust::Vec<uint32_t> crcs = m_inner->rom_region_crcs();
     for (size_t i = 0; i < m_rom_crcs.size() && i < crcs.size(); ++i) m_rom_crcs[i] = crcs[i];
-    m_inner->set_inspect_scanout(
-        reinterpret_cast<uintptr_t>(&inspect_scanout_trampoline), reinterpret_cast<uintptr_t>(this));
+    m_inner->set_inspect_scanout(reinterpret_cast<uintptr_t>(&inspect_scanout_trampoline),
+                                 reinterpret_cast<uintptr_t>(this));
 }
 
 Machine::~Machine() = default;
+
+void Machine::invoke_inspect_scanout(const ScanoutFrame &frame) noexcept {
+    if (!inspect_scanout || m_callback_error) return;
+    try {
+        inspect_scanout(frame);
+    } catch (...) {
+        m_callback_error = std::current_exception();
+    }
+}
+
+void Machine::rethrow_callback_error() {
+    if (m_callback_error) {
+        auto error = std::exchange(m_callback_error, nullptr);
+        std::rethrow_exception(error);
+    }
+    if (game_video) game_video->rethrow_probe_error();
+}
+
+f3_cpu &Machine::cpu() { return *reinterpret_cast<f3_cpu *>(m_inner->cpu_addr()); }
+
+const f3_cpu &Machine::cpu() const {
+    return *reinterpret_cast<const f3_cpu *>(
+        const_cast<rust_machine::Machine &>(*m_inner).cpu_addr());
+}
+
+f3_cpu *Machine::cpu_ptr() { return reinterpret_cast<f3_cpu *>(m_inner->cpu_addr()); }
+
+std::span<uint8_t, 0x20000> Machine::ram() {
+    const auto s = m_inner->ram_mut();
+    return std::span<uint8_t, 0x20000>(s.data(), 0x20000);
+}
+
+std::span<const uint8_t, 0x20000> Machine::ram() const {
+    const auto s = m_inner->ram();
+    return std::span<const uint8_t, 0x20000>(s.data(), 0x20000);
+}
+
+std::span<uint8_t, 0x8000> Machine::palette() {
+    const auto s = m_inner->palette_mut();
+    return std::span<uint8_t, 0x8000>(s.data(), 0x8000);
+}
+
+std::span<const uint8_t, 0x8000> Machine::palette() const {
+    const auto s = m_inner->palette();
+    return std::span<const uint8_t, 0x8000>(s.data(), 0x8000);
+}
+
+std::span<uint8_t, 0x40000> Machine::graphics() {
+    const auto s = m_inner->graphics_mut();
+    return std::span<uint8_t, 0x40000>(s.data(), 0x40000);
+}
+
+std::span<const uint8_t, 0x40000> Machine::graphics() const {
+    const auto s = m_inner->graphics();
+    return std::span<const uint8_t, 0x40000>(s.data(), 0x40000);
+}
+
+std::span<uint8_t, 0x20> Machine::control() {
+    const auto s = m_inner->control_mut();
+    return std::span<uint8_t, 0x20>(s.data(), 0x20);
+}
+
+std::span<const uint8_t, 0x20> Machine::control() const {
+    const auto s = m_inner->control();
+    return std::span<const uint8_t, 0x20>(s.data(), 0x20);
+}
+
+std::span<uint8_t, 0x800> Machine::shared() {
+    const auto s = m_inner->shared_mut();
+    return std::span<uint8_t, 0x800>(s.data(), 0x800);
+}
+
+std::span<const uint8_t, 0x800> Machine::shared() const {
+    const auto s = m_inner->shared();
+    return std::span<const uint8_t, 0x800>(s.data(), 0x800);
+}
+
+std::span<uint32_t, 6> Machine::inputs() {
+    const auto s = m_inner->inputs_mut();
+    return std::span<uint32_t, 6>(s.data(), 6);
+}
+
+std::span<const uint32_t, 6> Machine::inputs() const {
+    const auto s = m_inner->inputs();
+    return std::span<const uint32_t, 6>(s.data(), 6);
+}
+
+uint8_t Machine::system_inputs() const { return m_inner->system_inputs(); }
+void Machine::set_system_inputs(uint8_t value) { m_inner->set_system_inputs(value); }
+
+std::span<const uint64_t, 4> Machine::coin_count() const {
+    const auto s = m_inner->coin_count();
+    return std::span<const uint64_t, 4>(s.data(), 4);
+}
+
+uint16_t Machine::timer_control() const { return m_inner->timer_control(); }
+void Machine::set_timer_control(uint16_t value) { m_inner->set_timer_control(value); }
+
+uint64_t Machine::frame() const { return m_inner->frame(); }
+void Machine::set_frame(uint64_t value) { m_inner->set_frame(value); }
+
+uint8_t Machine::pending_irqs() const { return m_inner->pending_irqs(); }
+void Machine::set_pending_irqs(uint8_t value) { m_inner->set_pending_irqs(value); }
+
+uint64_t Machine::native_blocks() const { return m_inner->native_blocks(); }
 
 const std::span<const uint32_t> Machine::native_pixels() const {
     auto &inner = const_cast<rust_machine::Machine &>(*m_inner);
@@ -99,8 +194,8 @@ const std::span<const uint32_t> Machine::native_pixels() const {
 }
 
 std::span<const uint8_t> Machine::main_rom() const {
-    auto &inner = const_cast<rust_machine::Machine &>(*m_inner);
-    return {reinterpret_cast<const uint8_t *>(inner.main_rom_addr()), inner.main_rom_len()};
+    const rust::Slice<const uint8_t> bytes = m_inner->main_rom();
+    return {bytes.data(), bytes.size()};
 }
 
 std::span<uint8_t> Machine::main_rom() {
@@ -109,11 +204,12 @@ std::span<uint8_t> Machine::main_rom() {
 }
 
 std::span<const uint8_t> Machine::sound_rom() const {
-    auto &inner = const_cast<rust_machine::Machine &>(*m_inner);
-    return {reinterpret_cast<const uint8_t *>(inner.sound_rom_addr()), inner.sound_rom_len()};
+    const rust::Slice<const uint8_t> bytes = m_inner->sound_rom();
+    return {bytes.data(), bytes.size()};
 }
 
 void Machine::reset() {
+    m_callback_error = nullptr;
     m_inner->reset();
     if (game_video) game_video->capture_fallback();
 }
@@ -123,14 +219,26 @@ void Machine::reset_devices() { m_inner->reset_devices(); }
 void Machine::reset_main_cpu() { m_inner->reset_main_cpu(); }
 
 bool Machine::run_frame() {
+    bool ok = false;
     try {
-        return m_inner->run_frame();
+        ok = m_inner->run_frame();
     } catch (const rust::Error &error) {
+        if (game_video) game_video->mark_snapshot_rust_authoritative();
+        rethrow_callback_error();
         throw std::runtime_error(error.what());
     }
+    if (game_video) game_video->mark_snapshot_rust_authoritative();
+    rethrow_callback_error();
+    return ok;
 }
 
-int Machine::boundary() { return m_inner->boundary(); }
+int Machine::boundary() {
+    const int result = m_inner->boundary();
+    if (game_video) game_video->mark_snapshot_rust_authoritative();
+    rethrow_callback_error();
+    return result;
+}
+
 void Machine::idle() { m_inner->idle(); }
 
 int Machine::fallback() {
@@ -205,6 +313,7 @@ void Machine::load_state(std::span<const uint8_t> src) {
     } catch (const rust::Error &error) {
         throw std::invalid_argument(error.what());
     }
+    if (game_video) game_video->mark_snapshot_rust_authoritative();
 }
 
 uint32_t Machine::state_crc() const {
@@ -239,13 +348,19 @@ f3rt_audio_stats Machine::audio_performance_stats() const {
 void Machine::audio_finish_frame() { m_inner->audio_finish_frame(); }
 void Machine::audio_set_reset(bool asserted) { m_inner->audio_set_reset(asserted); }
 
-void Machine::install_video(const VideoConfig &config, uintptr_t enhancements) {
-    m_inner->install_video(rust_video_config(config), enhancements);
+uint64_t Machine::install_video(const VideoConfig &config, uintptr_t enhancements) {
+    return m_inner->install_video(rust_video_config(config), enhancements);
 }
 
-void Machine::clear_video() { m_inner->clear_video(); }
+void Machine::clear_video(uint64_t token) { m_inner->clear_video(token); }
 void Machine::reset_video() { m_inner->reset_video(); }
-void Machine::render_frame_now() { m_inner->render_frame_now(); }
+
+void Machine::render_frame_now() {
+    m_inner->render_frame_now();
+    if (game_video) game_video->mark_snapshot_rust_authoritative();
+    rethrow_callback_error();
+}
+
 uintptr_t Machine::game_video_handle() { return m_inner->game_video_addr(); }
 void Machine::set_snapshot_target(uintptr_t target) { m_inner->set_snapshot_target(target); }
 
@@ -254,5 +369,6 @@ void Machine::set_video_probe(uintptr_t callback, void *userdata) {
 }
 
 std::string Machine::last_error() const { return std::string(m_inner->last_error()); }
+std::string Machine::take_last_error() { return std::string(m_inner->take_last_error()); }
 
 } // namespace f3rt

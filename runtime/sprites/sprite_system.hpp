@@ -32,7 +32,6 @@ public:
     const SpriteGroupTracker &tracker() const { return m_tracker; }
     SpriteGroupTracker &tracker() { return m_tracker; }
 
-    void note_write(uint32_t address, unsigned width);
     void frame_end();
     void reset();
 

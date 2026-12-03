@@ -100,7 +100,7 @@ TEST(Input, DialNibblePackingAndDirectionCancellation) {
         auto roms = fixture();
         roms.input.dial = true;
         auto m = std::make_unique<f3rt::Machine>(std::move(roms));
-        ASSERT_TRUE(f3_register_blocks(&m->cpu, SPIN_BLOCK, std::size(SPIN_BLOCK)));
+        ASSERT_TRUE(f3_register_blocks(&m->cpu(), SPIN_BLOCK, std::size(SPIN_BLOCK)));
         const auto expect = [&](uint32_t first, uint32_t second) {
             EXPECT_TRUE(m->read32(DIAL_COUNTER_A) == first && m->read32(DIAL_COUNTER_B) == second)
                 << "Both twelve-bit dial counters expose the native big-endian nibble-packed MMIO "
@@ -156,7 +156,7 @@ TEST(Input, CoinCounterRisingEdge) {
     auto m = std::make_unique<f3rt::Machine>(fixture());
     m->write8(f3rt::COIN_BANK0, 0x04);
     m->write8(f3rt::COIN_BANK0, 0x04);
-    EXPECT_EQ(m->coin_count[0], 1) << "Coin counter rising-edge only";
+    EXPECT_EQ(m->coin_count()[0], 1) << "Coin counter rising-edge only";
 }
 
 TEST(Input, StartButtonActiveLow) {

@@ -50,7 +50,8 @@ void OracleVerifier::reset() {
 }
 
 void OracleVerifier::step(const Machine &machine) {
-    m_oracle.render_frame(machine.palette, machine.graphics, machine.control, m_oracle_pixels);
+    m_oracle.render_frame(machine.palette(), machine.graphics(), machine.control(),
+                          m_oracle_pixels);
 }
 
 void OracleVerifier::compare_rows(const GameVideo &video, uint64_t frame) const {
@@ -164,8 +165,8 @@ void OracleVerifier::compare_layer(LayerId id, const Machine &machine, const Gam
     for (int y = 0; y < height; ++y) {
         const auto reference_line =
             layer_kind == LayerKind::Playfield
-                ? m_oracle.inspect_playfield_line(sub_index(id), y, machine.graphics)
-            : layer_kind == LayerKind::Text ? m_oracle.inspect_text_line(y, machine.graphics)
+                ? m_oracle.inspect_playfield_line(sub_index(id), y, machine.graphics())
+            : layer_kind == LayerKind::Text ? m_oracle.inspect_text_line(y, machine.graphics())
                                             : VideoLine{};
         for (int x = 0; x < width; ++x) {
             ScenePixel game{}, expected{};
@@ -222,7 +223,7 @@ void OracleVerifier::compare_alt_map(unsigned alt, const Machine &machine, const
     int first_x = -1, first_y = -1;
     ScenePixel first_game{}, first_oracle{};
     for (int y = 0; y < LAYER_INFO[unsigned(id)].height; ++y) {
-        const auto reference = m_oracle.inspect_playfield_line(4 + alt, y, machine.graphics);
+        const auto reference = m_oracle.inspect_playfield_line(4 + alt, y, machine.graphics());
         for (int x = 0; x < LAYER_INFO[unsigned(id)].width; ++x) {
             const ScenePixel game = video.playfield_pixel(2 + alt, x, y, m_oracle.flipscreen(),
                                                           true);
@@ -255,7 +256,8 @@ void OracleVerifier::compare_layers(const Machine &machine, const GameVideo &vid
     m_sprite_plane.resize(size_t(432) * 256);
     std::ranges::fill(m_sprite_plane, 0);
     video.raster_sprites(m_sprite_plane);
-    if (layer_mask & layer_bit(LayerId::Text)) m_oracle.prepare_text_inspection(machine.graphics);
+    if (layer_mask & layer_bit(LayerId::Text))
+        m_oracle.prepare_text_inspection(machine.graphics());
     if (layer_mask == ALL_LAYERS) compare_rows(video, frame);
     for (unsigned layer = 0; layer < LAYER_COUNT; ++layer) {
         const LayerId id{uint8_t(layer)};

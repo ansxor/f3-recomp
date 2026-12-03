@@ -203,3 +203,65 @@ fn state_crc_tracks_content() {
     m.ram[0] ^= 1;
     assert_eq!(m.state_crc(), baseline);
 }
+
+#[test]
+fn rejected_load_state_is_atomic_for_eeprom_audio_and_video() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(check_rejected_load_state_is_atomic)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn check_rejected_load_state_is_atomic() {
+    let mut m = make_machine();
+    let video_cfg = m.roms.video;
+    m.install_game_video(video_cfg, None);
+
+    // Save baseline snapshot `saved` while at frame 0.
+    let mut saved = vec![0u8; m.state_size()];
+    m.save_state(&mut saved).expect("baseline save");
+
+    // Mutate live state substantially so any partial write during rejected load would show up.
+    m.cpu.d[0] = 0x1122_3344;
+    m.cpu.pc = 0x0001_2340;
+    m.frame = 77;
+    m.ram[0..4].copy_from_slice(&[0xaa, 0xbb, 0xcc, 0xdd]);
+    m.palette[0..4].copy_from_slice(&[0x00, 0x12, 0x34, 0x56]);
+    m.next_event();
+    let live_crc = m.state_crc();
+    let mut live_before = vec![0u8; m.state_size()];
+    m.save_state(&mut live_before).expect("live save");
+
+    let video_at = TOTAL;
+    // 1. Corrupt EEPROM mode (> 4).
+    let mut bad_eeprom = saved.clone();
+    bad_eeprom[EEPROM_AT + 128] = 9;
+    // 2. Corrupt audio snapshot (held flag > 1).
+    let mut bad_audio = saved.clone();
+    bad_audio[AUDIO_AT + f3rt_audio::snapshot::HELD_AT] = 2;
+    // 3. Corrupt video snapshot (trail count > MAX_TRAIL_SPRITES or invalid boolean in video state).
+    let mut bad_video = saved.clone();
+    // First 4 bytes of GameVideo state are the trail length (u32 LE); u32::MAX is invalid.
+    bad_video[video_at..video_at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+
+    for (label, corrupt) in [
+        ("eeprom", bad_eeprom),
+        ("audio", bad_audio),
+        ("video", bad_video),
+    ] {
+        assert!(
+            m.load_state(&corrupt).is_err(),
+            "corrupt {label} snapshot must be rejected"
+        );
+        // Verify BEFORE any recovery reload that live state was completely untouched.
+        assert_eq!(m.cpu.d[0], 0x1122_3344, "{label}: cpu.d[0] mutated");
+        assert_eq!(m.cpu.pc, 0x0001_2340, "{label}: cpu.pc mutated");
+        assert_eq!(m.frame, 78, "{label}: frame mutated");
+        assert_eq!(m.state_crc(), live_crc, "{label}: state_crc mutated");
+        let mut live_after = vec![0u8; m.state_size()];
+        m.save_state(&mut live_after).expect("post-reject save");
+        assert_eq!(live_after, live_before, "{label}: full snapshot mutated");
+    }
+}

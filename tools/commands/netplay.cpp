@@ -192,7 +192,7 @@ int cmd_netplay(int argc, char **argv) try {
         while (true) {
             LocalInputWord p1 = 0, p2 = 0;
             if (input_script) {
-                auto words = input_script->words(machine->frame + 1);
+                auto words = input_script->words(machine->frame() + 1);
                 p1 = words[0];
                 p2 = words[1];
             }
@@ -205,7 +205,7 @@ int cmd_netplay(int argc, char **argv) try {
 
             bool in_vs = netplay_hook->in_versus(*machine);
             if (!prev_in_vs && in_vs) {
-                std::cout << "TRIGGER frame=" << machine->frame;
+                std::cout << "TRIGGER frame=" << machine->frame();
                 if (netplay_hook && netplay_hook->sync_hash) {
                     std::cout << " sync_hash=0x" << std::hex << netplay_hook->sync_hash(*machine)
                               << std::dec;
@@ -244,7 +244,7 @@ int cmd_netplay(int argc, char **argv) try {
             cfg.capture_sync = [&]() {
                 std::vector<uint8_t> buf(2048);
                 size_t n = netplay_hook->capture_sync(*machine, buf);
-                sync_frame = machine->frame;
+                sync_frame = machine->frame();
                 buf.resize(n);
                 return buf;
             };
@@ -253,7 +253,7 @@ int cmd_netplay(int argc, char **argv) try {
         if (netplay_hook && netplay_hook->apply_sync && !disable_apply_sync) {
             cfg.apply_sync = [&](std::span<const uint8_t> blob, uint64_t seed) {
                 netplay_hook->apply_sync(*machine, blob, seed);
-                sync_frame = machine->frame;
+                sync_frame = machine->frame();
             };
         }
     }
@@ -286,7 +286,7 @@ int cmd_netplay(int argc, char **argv) try {
     }
 
     // Explicit invariant: frames_between_sync_and_start == 0 (this tool runs no frames while waiting for GO).
-    const uint64_t frames_between = (sync_frame == UINT64_MAX) ? 0 : machine->frame - sync_frame;
+    const uint64_t frames_between = (sync_frame == UINT64_MAX) ? 0 : machine->frame() - sync_frame;
     std::cout << "NETPLAY_INVARIANT frames_between_sync_and_start=" << frames_between << "\n";
     if (frames_between != 0) {
         std::cerr << "NETPLAY_INVARIANT_VIOLATION: the machine ran " << frames_between
@@ -300,7 +300,7 @@ int cmd_netplay(int argc, char **argv) try {
         recorder = std::make_unique<netplay::MatchRecorder>(netplay_hook);
         recorder->meta.trigger_machine_frame = recorder->meta.edge_machine_frame =
             recorder->meta.sync_machine_frame =
-                (sync_frame == UINT64_MAX) ? machine->frame : sync_frame;
+                (sync_frame == UINT64_MAX) ? machine->frame() : sync_frame;
         recorder->begin_match(*machine, session.seed());
     }
     uint32_t f = 0;

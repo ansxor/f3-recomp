@@ -165,7 +165,7 @@ MatchRecorder::MatchRecorder(const GameNetplay *hook, size_t ring_size)
 
 void MatchRecorder::begin_match(Machine &m, uint64_t seed) {
     m_seed = seed;
-    meta.start_machine_frame = m.frame;
+    meta.start_machine_frame = m.frame();
     meta.machine_gpu = m.game_video != nullptr;
     meta.machine_state_bytes = m.state_size();
     m_trigger_state.resize(m.state_size());

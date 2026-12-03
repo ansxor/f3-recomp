@@ -742,6 +742,97 @@ fn ram_code_validation() {
     assert!(!register_ram_code(&mut m, &unsorted));
 }
 
+extern "C" fn reentrant_bus_and_window_block(cpu: *mut crate::F3Cpu) {
+    // SAFETY: `cpu` is the live `F3Cpu` passed to a generated block by `dispatch_raw`.
+    unsafe {
+        assert!(
+            (*cpu).ram.is_null(),
+            "dispatch must not clobber deliberately nulled cpu.ram"
+        );
+        assert!(
+            !(*cpu).ram_writer.is_null(),
+            "dispatch must not clobber custom cpu.ram_writer"
+        );
+        crate::cpu_abi::write32_c(cpu, RAM_BASE + 0x80, 0xdead_beef);
+        (*cpu).d[0] = crate::cpu_abi::read32_c(cpu, RAM_BASE + 0x80);
+        (*cpu).halted = 1;
+    }
+}
+
+#[test]
+fn dispatch_preserves_ram_writer_and_supports_reentrant_bus_calls() {
+    let mut m = make_machine();
+    let block = [F3Block {
+        address: TEST_RESET_PC,
+        execute: Some(reentrant_bus_and_window_block),
+    }];
+    assert!(m.register_blocks(&block));
+    let mut sentinel_writer_slot = 0u32;
+    let sentinel_ptr = &raw mut sentinel_writer_slot;
+    m.cpu.pc = TEST_RESET_PC;
+    m.cpu.ram = std::ptr::null_mut();
+    m.cpu.ram_writer = sentinel_ptr;
+
+    let cpu = crate::cpu_abi::cpu_ptr(&mut m);
+    // SAFETY: `cpu` belongs to `m` and is valid for this dispatch call.
+    let status = unsafe { crate::cpu_abi::dispatch_c(cpu) };
+    assert_eq!(status, 0);
+    assert_eq!(m.cpu.d[0], 0xdead_beef);
+    assert_eq!(m.read32(RAM_BASE + 0x80), 0xdead_beef);
+    assert!(m.cpu.ram.is_null());
+    assert_eq!(m.cpu.ram_writer, sentinel_ptr);
+}
+
+extern "C" fn clean_halt_block(cpu: *mut crate::F3Cpu) {
+    // SAFETY: `cpu` is valid for the duration of the generated block call.
+    unsafe {
+        (*cpu).halted = 1;
+    }
+}
+
+#[test]
+fn run_frame_error_skips_audio_finish_while_normal_halt_finishes_audio() {
+    let prime_one_held_frame = |m: &mut Machine| {
+        m.audio_set_reset(false);
+        m.next_event();
+        m.audio_finish_frame();
+        // Flush the audio worker without draining PCM so frame 0 sits generated-but-held-back.
+        let mut none = [];
+        assert_eq!(m.audio_render(&mut none, 0), 0);
+        // Advance time for the next frame; still nothing released until a second finish_frame().
+        m.next_event();
+        let mut probe = [0i16; 64];
+        assert_eq!(m.audio_render_ready(&mut probe, 32), 0);
+    };
+
+    // Fatal fallback error (no registered block at PC): must return Err without finishing audio.
+    let mut err_machine = make_machine();
+    prime_one_held_frame(&mut err_machine);
+    assert!(err_machine.run_frame().is_err());
+    let mut err_pcm = [0i16; 2048];
+    assert_eq!(
+        err_machine.audio_render_ready(&mut err_pcm, 1024),
+        0,
+        "failed run_frame must not call audio_finish_frame()"
+    );
+
+    // Clean halt via a registered block: returns Ok(false) and finishes the audio frame,
+    // immediately releasing the previously held frame.
+    let mut halt_machine = make_machine();
+    let block = [F3Block {
+        address: TEST_RESET_PC,
+        execute: Some(clean_halt_block),
+    }];
+    assert!(halt_machine.register_blocks(&block));
+    prime_one_held_frame(&mut halt_machine);
+    assert_eq!(halt_machine.run_frame(), Ok(false));
+    let mut halt_pcm = [0i16; 2048];
+    assert!(
+        halt_machine.audio_render_ready(&mut halt_pcm, 1024) > 0,
+        "cleanly halted run_frame must still call audio_finish_frame()"
+    );
+}
+
 proptest::proptest! {
     #![proptest_config(proptest::prelude::ProptestConfig::with_cases(16))]
 

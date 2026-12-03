@@ -9,6 +9,7 @@
 #include <vector>
 
 namespace f3rt {
+class GameVideo;
 struct VideoConfig;
 
 // Host-only, CPU-typed snapshot of one decoded scanout frame; never serialized into machine
@@ -60,17 +61,23 @@ struct SceneSnapshot {
     void compose(std::span<uint32_t> output, size_t stride, PixelFormat format, unsigned border,
                  const GraphicsAssets &assets, SpriteList list = SpriteList::Presented) const;
 
-    // Rust snapshot for the bridge. `inner()` pushes the mirror first; `destination()` is a
-    // capture target and keeps the Rust state untouched.
+    // Rust snapshot for the bridge. `inner()` pushes the mirror only when the host mirror is
+    // authoritative; after Rust renders/loads directly into `destination()`, `inner()` preserves
+    // the Rust state without overwriting it with a stale C++ mirror.
     const rust_video::SceneSnapshot &inner() const;
     rust_video::SceneSnapshot &destination() const { return *m_inner; }
 
+    void mark_rust_authoritative() const { m_rust_authoritative = true; }
     void refresh() const; // Rust -> mirror
     void flush() const;   // mirror -> Rust
 
 private:
+    friend class GameVideo;
+    void bind_owner(GameVideo *owner) { m_owner = owner; }
+
     mutable rust::Box<rust_video::SceneSnapshot> m_inner;
-    mutable bool m_mirror_dirty = false;
+    mutable bool m_rust_authoritative = false;
+    GameVideo *m_owner = nullptr;
 };
 
 } // namespace f3rt

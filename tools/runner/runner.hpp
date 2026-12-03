@@ -35,10 +35,12 @@ ScheduledPacket parse_at_schedule(std::string_view spec);
 struct RingBufferState {
     static constexpr size_t RING_SIZE = MAILBOX_RING_SIZE;
     static uint16_t read_producer(const Machine &m) {
-        return (uint16_t(m.shared[MAILBOX_PRODUCER_H]) << 8) | m.shared[MAILBOX_PRODUCER_L];
+        const auto shared = m.shared();
+        return (uint16_t(shared[MAILBOX_PRODUCER_H]) << 8) | shared[MAILBOX_PRODUCER_L];
     }
     static uint16_t read_consumer(const Machine &m) {
-        return (uint16_t(m.shared[MAILBOX_CONSUMER_H]) << 8) | m.shared[MAILBOX_CONSUMER_L];
+        const auto shared = m.shared();
+        return (uint16_t(shared[MAILBOX_CONSUMER_H]) << 8) | shared[MAILBOX_CONSUMER_L];
     }
     static size_t available_bytes(const Machine &m) {
         uint16_t prod_d = read_producer(m);

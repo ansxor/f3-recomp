@@ -175,7 +175,7 @@ void InputScript::poke(Machine &machine, uint64_t frame) const {
     for (const Rule &rule : m_rules) {
         if (!rule.poke_size || frame < rule.begin || frame > rule.end) continue;
         for (unsigned i = 0; i < rule.poke_size; ++i)
-            machine.ram[rule.poke_address - RAM_BASE + i] =
+            machine.ram()[rule.poke_address - RAM_BASE + i] =
                 uint8_t(rule.poke_value >> (8 * (rule.poke_size - 1 - i)));
     }
 }

@@ -10,9 +10,9 @@ void apply_gameplay_word(Machine &m, uint16_t word) {
     }
     m.set_input(0, 0x1000, (word & 0x80) != 0);
     if ((word & 0x100) != 0) {
-        m.system_inputs &= ~0x10u;
+        m.set_system_inputs(uint8_t(m.system_inputs() & ~0x10u));
     } else {
-        m.system_inputs |= 0x10u;
+        m.set_system_inputs(uint8_t(m.system_inputs() | 0x10u));
     }
 }
 

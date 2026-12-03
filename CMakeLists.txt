@@ -368,9 +368,13 @@ if(BUILD_TESTING)
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     )
 
+    set(_f3rt_machine_test_features)
+    if(F3RT_TRACE_STACKED_SR)
+        list(APPEND _f3rt_machine_test_features --features trace_stacked_sr)
+    endif()
     add_test(NAME f3rt-machine-cargo-test
         COMMAND ${CMAKE_COMMAND} -E env "CC=${CMAKE_C_COMPILER}" "CXX=${CMAKE_CXX_COMPILER}"
-            cargo test -p f3rt-machine
+            cargo test -p f3rt-machine ${_f3rt_machine_test_features}
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     )
 

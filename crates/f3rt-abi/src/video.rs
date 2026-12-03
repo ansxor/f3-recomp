@@ -286,6 +286,7 @@ mod ffi {
         type SceneSnapshot;
         fn new_scene_snapshot(video: VideoConfig) -> Box<SceneSnapshot>;
         fn clone_scene_snapshot(&self) -> Box<SceneSnapshot>;
+        fn copy_from(&mut self, other: &SceneSnapshot);
         fn capture_fallback(&mut self, native: &[u32]);
         fn compose(
             &self,
@@ -738,11 +739,17 @@ fn new_render_enhancements(game_frame_counter: u32) -> Box<RenderEnhancements> {
     RenderEnhancements::new_render_enhancements(game_frame_counter)
 }
 
+#[repr(transparent)]
 pub struct GraphicsAssets {
     inner: v::GraphicsAssets,
 }
 
 impl GraphicsAssets {
+    /// Layout-guaranteed projection from the domain `GraphicsAssets` owned by `Machine`.
+    pub(crate) fn from_domain_ptr(assets: *const v::GraphicsAssets) -> *const Self {
+        assets.cast::<Self>()
+    }
+
     fn new_graphics_assets() -> Box<Self> {
         Box::new(Self {
             inner: v::GraphicsAssets::default(),
@@ -852,11 +859,17 @@ fn decode_sprites(
     count
 }
 
+#[repr(transparent)]
 pub struct SceneSnapshot {
     inner: v::game::SceneSnapshot,
 }
 
 impl SceneSnapshot {
+    /// Layout-guaranteed projection from a bridge `SceneSnapshot` handle to its domain storage.
+    pub(crate) fn into_domain_ptr(snapshot: *mut Self) -> *mut v::game::SceneSnapshot {
+        snapshot.cast::<v::game::SceneSnapshot>()
+    }
+
     fn new_scene_snapshot(video: ffi::VideoConfig) -> Box<Self> {
         Box::new(Self {
             inner: v::game::SceneSnapshot::new(&video_config(&video)),
@@ -867,6 +880,10 @@ impl SceneSnapshot {
         Box::new(Self {
             inner: self.inner.clone(),
         })
+    }
+
+    fn copy_from(&mut self, other: &SceneSnapshot) {
+        self.inner.clone_from(&other.inner);
     }
 
     fn capture_fallback(&mut self, native: &[u32]) {
@@ -1275,29 +1292,41 @@ fn release_render_enhancements(enhancements: Box<RenderEnhancements>) -> usize {
     Box::into_raw(enhancements) as usize
 }
 
-fn video_at(handle: usize) -> &'static RGameVideo {
-    // SAFETY: `handle` is `Machine::game_video_handle` for a video that lives until the C++
-    // façade clears it; every caller runs before that.
-    unsafe { &*(handle as *const RGameVideo) }
+fn video_at(handle: usize) -> Option<&'static RGameVideo> {
+    if handle == 0 {
+        return None;
+    }
+    // SAFETY: nonzero `handle` is `Machine::game_video_handle` for an installed video that lives
+    // until cleared; every caller runs before that.
+    unsafe { (handle as *const RGameVideo).as_ref() }
 }
 
-fn video_at_mut(handle: usize) -> &'static mut RGameVideo {
-    // SAFETY: exclusive for the duration of the call; C++ never holds a second borrow.
-    unsafe { &mut *(handle as *mut RGameVideo) }
+fn video_at_mut(handle: usize) -> Option<&'static mut RGameVideo> {
+    if handle == 0 {
+        return None;
+    }
+    // SAFETY: nonzero `handle` is exclusively borrowed for the duration of this call.
+    unsafe { (handle as *mut RGameVideo).as_mut() }
 }
 
 fn game_video_reset(handle: usize, assets: &GraphicsAssets) {
-    video_at_mut(handle).reset(&assets.inner);
+    if let Some(video) = video_at_mut(handle) {
+        video.reset(&assets.inner);
+    }
 }
 
 fn game_video_report(handle: usize) -> String {
     let mut out = String::new();
-    video_at(handle).report(&mut out);
+    if let Some(video) = video_at(handle) {
+        video.report(&mut out);
+    }
     out
 }
 
 fn game_video_row(handle: usize, screen_y: u32) -> ffi::SceneRow {
-    out_scene_row(video_at(handle).lines().row(screen_y as usize))
+    video_at(handle)
+        .map(|video| out_scene_row(video.lines().row(screen_y as usize)))
+        .unwrap_or_else(|| out_scene_row(&RSceneRow::default()))
 }
 
 fn game_video_playfield_pixel(
@@ -1309,23 +1338,37 @@ fn game_video_playfield_pixel(
     assets: &GraphicsAssets,
     alt: bool,
 ) -> ffi::ScenePixel {
-    out_scene_pixel(video_at(handle).tiles().playfield_pixel(
-        layer as usize,
-        x,
-        y,
-        flipped,
-        assets.inner.playfield_tiles(),
-        alt,
-    ))
+    video_at(handle)
+        .map(|video| {
+            out_scene_pixel(video.tiles().playfield_pixel(
+                layer as usize,
+                x,
+                y,
+                flipped,
+                assets.inner.playfield_tiles(),
+                alt,
+            ))
+        })
+        .unwrap_or(ffi::ScenePixel {
+            palette: 0,
+            flags: 0,
+        })
 }
 
 fn game_video_text_pixel(handle: usize, x: i32, y: i32, flipped: bool) -> ffi::ScenePixel {
-    out_scene_pixel(video_at(handle).text().pixel(x, y, flipped, false))
+    video_at(handle)
+        .map(|video| out_scene_pixel(video.text().pixel(x, y, flipped, false)))
+        .unwrap_or(ffi::ScenePixel {
+            palette: 0,
+            flags: 0,
+        })
 }
 
 fn game_video_raster_sprites(handle: usize, assets: &GraphicsAssets, plane: &mut [u16]) {
     plane.fill(0);
-    let video = video_at(handle);
+    let Some(video) = video_at(handle) else {
+        return;
+    };
     let seed = video.sprites().trail_seed();
     let count = seed.len().min(plane.len());
     plane[..count].copy_from_slice(&seed[..count]);
@@ -1335,7 +1378,10 @@ fn game_video_raster_sprites(handle: usize, assets: &GraphicsAssets, plane: &mut
 }
 
 fn game_video_sprite_list(handle: usize, out: &mut [ffi::SceneSprite]) -> usize {
-    let sprites = video_at(handle).sprites().sprites();
+    let Some(video) = video_at(handle) else {
+        return 0;
+    };
+    let sprites = video.sprites().sprites();
     let count = sprites.len().min(out.len());
     for (dst, src) in out.iter_mut().zip(sprites.iter()).take(count) {
         *dst = out_scene_sprite(src);
@@ -1344,7 +1390,7 @@ fn game_video_sprite_list(handle: usize, out: &mut [ffi::SceneSprite]) -> usize 
 }
 
 fn game_video_state_size(handle: usize) -> usize {
-    video_at(handle).state_size()
+    video_at(handle).map_or(0, RGameVideo::state_size)
 }
 
 fn game_video_save_state(
@@ -1352,7 +1398,10 @@ fn game_video_save_state(
     dst: &mut [u8],
     assets: &GraphicsAssets,
 ) -> Result<(), String> {
-    video_at_mut(handle).save_state(dst, &assets.inner)
+    let Some(video) = video_at_mut(handle) else {
+        return Err("No game video installed".to_string());
+    };
+    video.save_state(dst, &assets.inner)
 }
 
 fn game_video_load_state(
@@ -1360,11 +1409,16 @@ fn game_video_load_state(
     src: &[u8],
     target: &mut SceneSnapshot,
 ) -> Result<(), String> {
-    video_at_mut(handle).load_state(src, Some(&mut target.inner))
+    let Some(video) = video_at_mut(handle) else {
+        return Err("No game video installed".to_string());
+    };
+    video.load_state(src, Some(&mut target.inner))
 }
 
 fn game_video_materialize_native(handle: usize, assets: &GraphicsAssets, target: &SceneSnapshot) {
-    video_at_mut(handle).materialize_native_from(&assets.inner, Some(&target.inner));
+    if let Some(video) = video_at_mut(handle) {
+        video.materialize_native_from(&assets.inner, Some(&target.inner));
+    }
 }
 
 pub struct GpuMotionHistory {

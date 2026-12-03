@@ -119,6 +119,12 @@ impl GameVideo {
         game
     }
 
+    pub fn warm_native(&mut self, assets: &GraphicsAssets) {
+        if self.native.is_none() && !assets.playfield_tiles().is_empty() {
+            self.native = Some(NativeCompositor::new(assets.playfield_tiles()));
+        }
+    }
+
     pub fn reset(&mut self, assets: &GraphicsAssets) {
         self.reset_with(assets, None);
     }
@@ -129,6 +135,7 @@ impl GameVideo {
         enhancements: Option<&mut dyn SpriteEnhancements>,
     ) {
         self.materialize_native(assets);
+        self.warm_native(assets);
         self.tiles.reset();
         self.text.reset();
         self.palette.reset();
@@ -205,7 +212,7 @@ impl GameVideo {
 
         enter(&mut stage_cb, VideoStage::Scene);
         let alt_counts = self.lines.resolve_scene(
-            self.sprites.flipped(),
+            self.sprites.scanout_flipped(),
             &self.tiles,
             &mut self.alt_maps,
             assets.playfield_tiles(),
@@ -410,6 +417,20 @@ impl GameVideo {
         Ok(())
     }
 
+    pub fn validate_state(&self, src: &[u8]) -> Result<(), String> {
+        if src.len() != self.state_size() {
+            return Err("GameVideo::load_state size mismatch".to_string());
+        }
+        let mut reader = StateReader::new(src);
+        self.sprites.validate_state(&mut reader)?;
+        self.lines.validate_state(&mut reader)?;
+        self.sprites.validate_trails(&mut reader)?;
+        if reader.remaining() != 0 {
+            return Err("GameVideo::load_state remaining unread bytes".to_string());
+        }
+        Ok(())
+    }
+
     pub fn load_state(
         &mut self,
         src: &[u8],
@@ -424,9 +445,7 @@ impl GameVideo {
         snapshot_target: Option<&mut SceneSnapshot>,
         external: Option<&mut dyn SpriteEnhancements>,
     ) -> Result<(), String> {
-        if src.len() != self.state_size() {
-            return Err("GameVideo::load_state size mismatch".to_string());
-        }
+        self.validate_state(src)?;
         let mut reader = StateReader::new(src);
         self.sprites.load_state(&mut reader)?;
         self.lines.load_state(&mut reader)?;
@@ -792,5 +811,106 @@ mod tests {
         assert_eq!(game.geometry().end_line(), 240);
         assert_eq!(game.native_pixels().len(), 320 * 200);
         assert_eq!(game.scene_snapshot().native_pixels.len(), 320 * 200);
+    }
+
+    #[test]
+    fn lag2_flip_transition_resolves_scene_with_scanout_flipped() {
+        let video = VideoConfig {
+            sprite_lag: 2,
+            ..VideoConfig::default()
+        };
+        let mut assets = GraphicsAssets::default();
+        assert!(assets.load_roms(&[0x21; 256], &[], &[0x43; 128], &[]));
+
+        let mut graphics = vec![0u8; GRAPHICS_RAM_SIZE];
+        let mut control = vec![0u8; 0x20];
+        let mut palette = vec![0u8; PALETTE_RAM_SIZE];
+        // Distinctive non-zero scroll and palette so flipped vs unflipped scanlines differ.
+        control[0..2].copy_from_slice(&0x0200u16.to_be_bytes());
+        control[8..10].copy_from_slice(&0x0180u16.to_be_bytes());
+        palette[0..4].copy_from_slice(&[0x00, 0x00, 0xf0, 0x08]);
+
+        // Frame 0: assert flipscreen in sprite RAM (word 3 = 0x8000, word 5 = 0x2000, word 6 = 0x8000).
+        graphics[6..8].copy_from_slice(&0x8000u16.to_be_bytes());
+        graphics[10..12].copy_from_slice(&0x2000u16.to_be_bytes());
+        graphics[12..14].copy_from_slice(&0x8000u16.to_be_bytes());
+
+        let mut game = GameVideo::new(&video, None);
+
+        let mut saw_divergent_flip = false;
+        let mut saw_distinct_resolved_row = false;
+        for frame in 0..4u64 {
+            // Clear flipscreen on frame 2 to exercise both 0->1 and 1->0 lag-2 transitions.
+            if frame == 2 {
+                graphics[10..12].copy_from_slice(&0x0000u16.to_be_bytes());
+            }
+            // Capture flip state BEFORE render_frame (after_scanout updates it for the next frame).
+            let scanout_flipped = game.sprites().scanout_flipped();
+            let latched_flipped = game.sprites().flipped();
+            game.render_frame(
+                &VideoRam::with_palette(&graphics, &control, frame, &palette),
+                &assets,
+                SpritePresentation::default(),
+                None,
+                None,
+            );
+            assert_eq!(
+                game.scene_snapshot().flipped,
+                scanout_flipped,
+                "frame {frame} snapshot.flipped must track pre-after_scanout scanout_flipped()"
+            );
+
+            // Verify resolve_scene used scanout_flipped() rather than latched_flipped.
+            let mut expected_lines = GameLines::new(&video);
+            let mut expected_alt = FullResolutionAltMaps::new(&video);
+            expected_lines.decode(
+                &VideoRam::with_palette(&graphics, &control, frame, &palette),
+                scanout_flipped,
+            );
+            expected_lines.resolve_scene(
+                scanout_flipped,
+                &game.tiles,
+                &mut expected_alt,
+                assets.playfield_tiles(),
+            );
+            let y = video.visible_y as usize;
+            assert_eq!(
+                game.lines.row(y),
+                expected_lines.row(y),
+                "frame {frame} resolved row must match scanout_flipped"
+            );
+
+            if latched_flipped != scanout_flipped {
+                saw_divergent_flip = true;
+                let mut wrong_lines = GameLines::new(&video);
+                let mut wrong_alt = FullResolutionAltMaps::new(&video);
+                wrong_lines.decode(
+                    &VideoRam::with_palette(&graphics, &control, frame, &palette),
+                    scanout_flipped,
+                );
+                wrong_lines.resolve_scene(
+                    latched_flipped,
+                    &game.tiles,
+                    &mut wrong_alt,
+                    assets.playfield_tiles(),
+                );
+                if wrong_lines.row(y) != expected_lines.row(y) {
+                    saw_distinct_resolved_row = true;
+                    assert_ne!(
+                        game.lines.row(y),
+                        wrong_lines.row(y),
+                        "frame {frame} must not resolve with latched sprites.flipped()"
+                    );
+                }
+            }
+        }
+        assert!(
+            saw_divergent_flip,
+            "expected at least one lag-2 transition frame with flipped != scanout_flipped"
+        );
+        assert!(
+            saw_distinct_resolved_row,
+            "expected transition frame where resolve_scene(scanout_flipped) != resolve_scene(flipped)"
+        );
     }
 }

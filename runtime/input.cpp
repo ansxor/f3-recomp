@@ -58,7 +58,9 @@ Nibble extra_button_nibble(unsigned player) {
 void press(Machine &m, Nibble n, uint32_t pressed) {
     m.set_input(n.port, pressed << n.shift, true);
 }
-void press_system(Machine &m, unsigned bit) { m.system_inputs &= uint8_t(~(1u << bit)); }
+void press_system(Machine &m, unsigned bit) {
+    m.set_system_inputs(uint8_t(m.system_inputs() & ~(1u << bit)));
+}
 
 // MAME f3_analog_r packing of the 12-bit dial counter: counter bits 0..3 on lines 12..15,
 // counter bits 4..11 on lines 0..7, upper half all ones.
@@ -83,11 +85,12 @@ void apply_local_inputs(Machine &m, const std::array<LocalInputWord, LOCAL_PLAYE
     const bool six_button = m.roms.input.six_button;
 
     // Start from all lines released; dial counters persist across frames.
-    for (unsigned p = 0; p < m.inputs.size(); ++p) {
+    auto inputs = m.inputs();
+    for (unsigned p = 0; p < inputs.size(); ++p) {
         const bool dial_port = p == port::DIAL_P1 || p == port::DIAL_P2;
-        if (!(dial && dial_port)) m.inputs[p] = port::RELEASED;
+        if (!(dial && dial_port)) inputs[p] = port::RELEASED;
     }
-    m.system_inputs = system_line::RELEASED;
+    m.set_system_inputs(system_line::RELEASED);
 
     const unsigned players = six_button ? 2 : LOCAL_PLAYER_COUNT;
     for (unsigned player = 0; player < players; ++player) {
@@ -108,7 +111,7 @@ void apply_local_inputs(Machine &m, const std::array<LocalInputWord, LOCAL_PLAYE
         if (held(word, control::TEST)) press_system(m, system_line::TEST);
 
         if (dial && player < 2)
-            turn_dial(m.inputs[port::DIAL_P1 + player], held(word, control::LEFT),
+            turn_dial(m.inputs()[port::DIAL_P1 + player], held(word, control::LEFT),
                       held(word, control::RIGHT));
     }
 }

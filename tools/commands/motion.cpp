@@ -117,8 +117,8 @@ Options parse(int argc, char **argv) {
 }
 
 void advance(f3rt::Machine &m) {
-    require(m.run_frame() && !m.cpu.halted,
-            "Strict-native failure at frame " + std::to_string(m.frame));
+    require(m.run_frame() && !m.cpu().halted,
+            "Strict-native failure at frame " + std::to_string(m.frame()));
 }
 
 std::vector<uint8_t> state(const f3rt::Machine &m) {
@@ -221,8 +221,8 @@ int comparison(const Options &o) {
     auto owner = runner::create_strict_machine(o.rom_dir, o.set, true);
     auto &m = *owner;
     runner::SeededScheduleInputSource schedule(o.seed, runner::ScheduleConfig{.versus = false});
-    while (m.frame < o.frames) {
-        runner::apply_gameplay_word(m, schedule.step(m.frame)[0]);
+    while (m.frame() < o.frames) {
+        runner::apply_gameplay_word(m, schedule.step(m.frame())[0]);
         advance(m);
     }
     const auto &base = m.game_video->scene_snapshot();
@@ -296,7 +296,7 @@ int comparison(const Options &o) {
     bool capture_pending = !o.dump_dir.empty();
     const std::string capture_file =
         capture_pending ? (o.dump_dir / "demo-window.png").string() : std::string{};
-    std::cout << "DEMO warmup_frame=" << m.frame << " seed=" << o.seed << " driver=" << gpu.driver()
+    std::cout << "DEMO warmup_frame=" << m.frame() << " seed=" << o.seed << " driver=" << gpu.driver()
               << " left=native right=motion diagnostic_render_only_pf_pan=2px/native"
               << " seconds=" << o.demo_seconds << '\n';
     while (!quit && Clock::now() - begin < std::chrono::seconds(o.demo_seconds)) {
@@ -387,7 +387,7 @@ int comparison(const Options &o) {
               << " drawable_submissions=" << submitted
               << " interpolated_submissions=" << interpolated << " moving_inbetweens=" << moving
               << " alpha=" << min_alpha << ':' << max_alpha << " frozen_state_native=exact"
-              << " emulated_frame=" << m.frame << '\n';
+              << " emulated_frame=" << m.frame() << '\n';
     return 0;
 }
 
@@ -403,13 +403,13 @@ int cmd_motion(int argc, char **argv) try {
     {
         auto reference = runner::create_strict_machine(o.rom_dir, o.set, true);
         runner::SeededScheduleInputSource ref_schedule(o.seed, runner::ScheduleConfig{.versus = false});
-        while (reference->frame < o.frames) {
-            auto word = ref_schedule.step(reference->frame)[0];
+        while (reference->frame() < o.frames) {
+            auto word = ref_schedule.step(reference->frame())[0];
             runner::apply_gameplay_word(*reference, word);
             advance(*reference);
             runner::drain_audio_samples(*reference);
             ref_pixel_crcs.push_back(hash(reference->native_pixels()));
-            if ((reference->frame - 1) % o.every == 0 || reference->frame == o.frames) {
+            if ((reference->frame() - 1) % o.every == 0 || reference->frame() == o.frames) {
                 ref_states.push_back(state(*reference));
             }
         }
@@ -441,15 +441,15 @@ int cmd_motion(int argc, char **argv) try {
         std::cout << "driver=" << gpu.driver() << " seed=" << o.seed << " scale=" << o.video.scale
                   << '\n';
     }
-    while (m.frame < o.frames) {
-        auto word = schedule.step(m.frame)[0];
+    while (m.frame() < o.frames) {
+        auto word = schedule.step(m.frame())[0];
         runner::apply_gameplay_word(m, word);
-        if (m.frame + 1 == o.frames) replay_pre = state(m);
+        if (m.frame() + 1 == o.frames) replay_pre = state(m);
         advance(m);
         const auto &scene = m.game_video->scene_snapshot();
         if (scene.fallback) ++fallback;
         else ++supported;
-        gpu.capture_motion(scene, m.frame);
+        gpu.capture_motion(scene, m.frame());
         auto sound = runner::drain_audio_samples(m);
         audio_samples += sound.size();
         for (int16_t sample : sound)
@@ -458,19 +458,19 @@ int cmd_motion(int argc, char **argv) try {
                 for (unsigned bit = 0; bit < 8; ++bit)
                     audio_crc = (audio_crc >> 1) ^ ((audio_crc & 1) ? 0xedb88320u : 0u);
             }
-        require(hash(m.native_pixels()) == ref_pixel_crcs[m.frame - 1],
-                "Native pixel parity frame " + std::to_string(m.frame));
-        if ((m.frame - 1) % o.every != 0 && m.frame != o.frames) continue;
+        require(hash(m.native_pixels()) == ref_pixel_crcs[m.frame() - 1],
+                "Native pixel parity frame " + std::to_string(m.frame()));
+        if ((m.frame() - 1) % o.every != 0 && m.frame() != o.frames) continue;
         ++samples;
         const auto before = state(m);
         const std::vector<uint32_t> pixels(m.native_pixels().begin(), m.native_pixels().end());
         require(before == ref_states[ref_state_idx++],
-                "Seeded canonical state parity frame " + std::to_string(m.frame));
+                "Seeded canonical state parity frame " + std::to_string(m.frame()));
         gpu.render(scene, canonical);
         gpu.render(scene, repeat, {.layer_mask = ~0u});
         require(repeat == canonical, "Caller layer-mask high bits must not enable motion sampling");
         gpu.render(scene, out, {.alpha = 1.0f});
-        require(out == canonical, "Alpha1 != canonical GPU frame " + std::to_string(m.frame));
+        require(out == canonical, "Alpha1 != canonical GPU frame " + std::to_string(m.frame()));
         gpu.render(scene, out, {.alpha = std::numeric_limits<float>::quiet_NaN()});
         require(out == canonical, "Nonfinite GPU alpha must snap to canonical");
         bool frame_visible = false;
@@ -514,25 +514,25 @@ int cmd_motion(int argc, char **argv) try {
             if (!dumped && frame_visible && !o.dump_dir.empty()) {
                 for (size_t p = 0; p < PHASES.size(); ++p) {
                     gpu.render(scene, repeat, {.alpha = PHASES[p]});
-                    png(o.dump_dir / ("frame_" + std::to_string(m.frame) + "_phase_" +
+                    png(o.dump_dir / ("frame_" + std::to_string(m.frame()) + "_phase_" +
                                       std::to_string(p) + ".png"),
                         repeat, o.video);
                     if (!o.json_output) {
-                        std::cout << "IMAGE frame=" << m.frame << " alpha=" << PHASES[p]
+                        std::cout << "IMAGE frame=" << m.frame() << " alpha=" << PHASES[p]
                                   << " crc=0x" << std::hex << hash(repeat) << std::dec << '\n';
                     }
                 }
-                png(o.dump_dir / ("frame_" + std::to_string(m.frame) + "_canonical.png"), canonical,
+                png(o.dump_dir / ("frame_" + std::to_string(m.frame()) + "_canonical.png"), canonical,
                     o.video);
                 dumped = true;
-                png(o.dump_dir / ("frame_" + std::to_string(m.frame) + "_native.png"),
+                png(o.dump_dir / ("frame_" + std::to_string(m.frame()) + "_native.png"),
                     m.native_pixels(), f3rt::GameVideoOptions{});
             }
         }
         visible += frame_visible;
         require(before == state(m) && std::ranges::equal(pixels, m.native_pixels()),
                 "GPU presentations mutated serialized state/native pixels");
-        if (m.frame == o.frames) {
+        if (m.frame() == o.frames) {
             replay_post = before;
             replay_audio = sound;
             replay_pixels.assign(pixels.begin(), pixels.end());
@@ -542,11 +542,11 @@ int cmd_motion(int argc, char **argv) try {
         const auto &final_scene = m.game_video->scene_snapshot();
         for (unsigned phase = 0; phase < 3; ++phase) {
             gpu.render(final_scene, out, {.alpha = float(phase) / 2});
-            png(o.dump_dir / ("final_" + std::to_string(m.frame) + "_phase_" +
+            png(o.dump_dir / ("final_" + std::to_string(m.frame()) + "_phase_" +
                               std::to_string(phase) + ".png"),
                 out, o.video);
         }
-        png(o.dump_dir / ("final_" + std::to_string(m.frame) + "_native.png"), m.native_pixels(),
+        png(o.dump_dir / ("final_" + std::to_string(m.frame()) + "_native.png"), m.native_pixels(),
             f3rt::GameVideoOptions{});
     }
     require(paired && visible && half_visible && eligible,
@@ -559,18 +559,18 @@ int cmd_motion(int argc, char **argv) try {
         require(out == canonical && !gpu.last_motion().paired, label + " must snap to canonical");
     };
     gpu.reset_motion();
-    gpu.capture_motion(scene, m.frame);
+    gpu.capture_motion(scene, m.frame());
     snap("reset");
-    gpu.capture_motion(scene, m.frame + 2);
+    gpu.capture_motion(scene, m.frame() + 2);
     snap("gap");
-    gpu.capture_motion(scene, m.frame + 2);
+    gpu.capture_motion(scene, m.frame() + 2);
     snap("duplicate frame");
-    gpu.capture_motion(scene, m.frame - 1);
+    gpu.capture_motion(scene, m.frame() - 1);
     snap("identity");
     auto fallback_scene = std::make_unique<f3rt::SceneSnapshot>(scene);
     fallback_scene->fallback = true;
-    gpu.capture_motion(*fallback_scene, m.frame);
-    gpu.capture_motion(scene, m.frame + 1);
+    gpu.capture_motion(*fallback_scene, m.frame());
+    gpu.capture_motion(scene, m.frame() + 1);
     snap("fallback recovery");
     m.load_state(replay_pre);
     gpu.reset_motion();
@@ -581,11 +581,11 @@ int cmd_motion(int argc, char **argv) try {
                 std::equal(replay_pixels.begin(), replay_pixels.end(), m.native_pixels().begin(),
                            m.native_pixels().end()),
             "State-load replay canonical state/native pixels mismatch");
-    gpu.capture_motion(m.game_video->scene_snapshot(), m.frame);
+    gpu.capture_motion(m.game_video->scene_snapshot(), m.frame());
     snap("state-load replay");
 
     if (o.json_output) {
-        std::cout << "{\"status\":\"SUCCESS\",\"frames\":" << m.frame << ",\"seed\":" << o.seed
+        std::cout << "{\"status\":\"SUCCESS\",\"frames\":" << m.frame() << ",\"seed\":" << o.seed
                   << ",\"samples\":" << samples << ",\"supported\":" << supported
                   << ",\"fallback\":" << fallback << ",\"paired\":" << paired
                   << ",\"visible_intermediate_frames\":" << visible
@@ -595,7 +595,7 @@ int cmd_motion(int argc, char **argv) try {
                   << ",\"native_crc\":\"0x" << hash(m.native_pixels()) << "\""
                   << ",\"state_crc\":\"0x" << m.state_crc() << std::dec << "\"}\n";
     } else {
-        std::cout << "SUCCESS frames=" << m.frame << " seed=" << o.seed << " samples=" << samples
+        std::cout << "SUCCESS frames=" << m.frame() << " seed=" << o.seed << " samples=" << samples
                   << " supported=" << supported << " fallback=" << fallback << " paired=" << paired
                   << " visible_intermediate_frames=" << visible
                   << " visible_midpoint_frames=" << half_visible
@@ -620,7 +620,7 @@ int cmd_motion(int argc, char **argv) try {
                   << " synthetic_phase_grids=halves,twelfths alpha1=exact repeated_draws=exact "
                      "state_audio_replay=exact"
                   << " reset_gap_duplicate_fallback=snap replay=exact native_blocks="
-                  << m.native_blocks
+                  << m.native_blocks()
                   << " audio_samples=" << audio_samples << " audio_crc=0x" << std::hex
                   << (audio_crc ^ 0xffffffffu) << " native_crc=0x" << hash(m.native_pixels())
                   << " state_crc=0x" << m.state_crc() << std::dec << '\n';

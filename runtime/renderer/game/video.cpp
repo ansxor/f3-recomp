@@ -17,7 +17,7 @@ Machine &require_matching_video(Machine &machine) {
     return machine;
 }
 
-extern "C" void probe_enter_trampoline(void *userdata, uint8_t stage) {
+extern "C" void probe_enter_trampoline(void *userdata, uint8_t stage) noexcept {
     static_cast<GameVideo *>(userdata)->probe_enter(stage);
 }
 
@@ -30,13 +30,19 @@ GameVideo::GameVideo(Machine &machine)
 GameVideo::GameVideo(Machine &machine, rust::Box<rust_video::RenderEnhancements> enhancements)
     : m_machine(require_matching_video(machine)),
       m_snapshot_storage(std::make_unique<SceneSnapshot>(machine.roms.video)) {
-    m_machine.install_video(m_machine.roms.video,
-                            rust_video::release_render_enhancements(std::move(enhancements)));
+    m_video_token = m_machine.install_video(
+        m_machine.roms.video, rust_video::release_render_enhancements(std::move(enhancements)));
     set_snapshot_target(nullptr);
     reset();
 }
 
-GameVideo::~GameVideo() { m_machine.clear_video(); }
+GameVideo::~GameVideo() {
+    if (m_snapshot_target) {
+        m_snapshot_target->bind_owner(nullptr);
+        m_snapshot_target = nullptr;
+    }
+    m_machine.clear_video(m_video_token);
+}
 
 uintptr_t GameVideo::handle() const {
     return const_cast<GameVideo *>(this)->m_machine.game_video_handle();
@@ -47,16 +53,39 @@ SceneSnapshot &GameVideo::next_snapshot_slot() const {
 }
 
 void GameVideo::set_snapshot_target(SceneSnapshot *target) {
+    if (m_snapshot_target && m_snapshot_target != target) {
+        m_snapshot_target->bind_owner(nullptr);
+    }
     m_snapshot_target = target;
+    if (m_snapshot_target) {
+        m_snapshot_target->bind_owner(this);
+    }
     auto &slot = const_cast<GameVideo *>(this)->next_snapshot_slot();
     m_machine.set_snapshot_target(
         reinterpret_cast<uintptr_t>(&slot.destination()));
+}
+
+void GameVideo::detach_snapshot_target(SceneSnapshot *target) {
+    if (m_snapshot_target == target) {
+        set_snapshot_target(nullptr);
+    }
 }
 
 void GameVideo::capture_fallback() {
     auto &slot = const_cast<GameVideo *>(this)->next_snapshot_slot();
     slot.capture_fallback();
     slot.refresh();
+}
+
+void GameVideo::mark_snapshot_rust_authoritative() {
+    next_snapshot_slot().mark_rust_authoritative();
+}
+
+void GameVideo::rethrow_probe_error() {
+    if (m_probe_error) {
+        auto error = std::exchange(m_probe_error, nullptr);
+        std::rethrow_exception(error);
+    }
 }
 
 void GameVideo::reset() {
@@ -66,17 +95,26 @@ void GameVideo::reset() {
 
 void GameVideo::render_frame() {
     m_machine.render_frame_now();
-    const_cast<GameVideo *>(this)->next_snapshot_slot().refresh();
+    rethrow_probe_error();
+    auto &slot = next_snapshot_slot();
+    slot.mark_rust_authoritative();
+    slot.refresh();
 }
 
 void GameVideo::set_probe(VideoProbe *probe) {
     m_probe = probe;
+    m_probe_error = nullptr;
     m_machine.set_video_probe(probe ? reinterpret_cast<uintptr_t>(&probe_enter_trampoline) : 0,
-                              probe);
+                              probe ? this : nullptr);
 }
 
-void GameVideo::probe_enter(unsigned stage) {
-    if (m_probe) m_probe->enter(VideoStage(stage));
+void GameVideo::probe_enter(unsigned stage) noexcept {
+    if (!m_probe || m_probe_error) return;
+    try {
+        m_probe->enter(VideoStage(stage));
+    } catch (...) {
+        m_probe_error = std::current_exception();
+    }
 }
 
 const SceneSnapshot &GameVideo::scene_snapshot() const {

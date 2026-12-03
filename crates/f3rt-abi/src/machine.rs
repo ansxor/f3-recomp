@@ -88,26 +88,34 @@ mod ffi {
 
         fn new_machine(roms: RomSet) -> Result<Box<Machine>>;
 
-        // Pinned storage the C++ façade binds its public fields to.
+        // Scoped storage views and scalar accessors (never retained across Rust calls).
         fn cpu_addr(&mut self) -> usize;
-        fn ram_addr(&mut self) -> usize;
-        fn palette_addr(&mut self) -> usize;
-        fn graphics_addr(&mut self) -> usize;
-        fn control_addr(&mut self) -> usize;
-        fn shared_addr(&mut self) -> usize;
-        fn inputs_addr(&mut self) -> usize;
-        fn system_inputs_addr(&mut self) -> usize;
-        fn coin_count_addr(&mut self) -> usize;
-        fn timer_control_addr(&mut self) -> usize;
-        fn frame_addr(&mut self) -> usize;
-        fn pending_irqs_addr(&mut self) -> usize;
-        fn native_blocks_addr(&mut self) -> usize;
-        fn graphics_assets_addr(&mut self) -> usize;
-        fn main_rom_addr(&mut self) -> usize;
-        fn main_rom_len(&self) -> usize;
+        fn ram(&self) -> &[u8];
+        fn ram_mut(&mut self) -> &mut [u8];
+        fn palette(&self) -> &[u8];
+        fn palette_mut(&mut self) -> &mut [u8];
+        fn graphics(&self) -> &[u8];
+        fn graphics_mut(&mut self) -> &mut [u8];
+        fn control(&self) -> &[u8];
+        fn control_mut(&mut self) -> &mut [u8];
+        fn shared(&self) -> &[u8];
+        fn shared_mut(&mut self) -> &mut [u8];
+        fn inputs(&self) -> &[u32];
+        fn inputs_mut(&mut self) -> &mut [u32];
+        fn system_inputs(&self) -> u8;
+        fn set_system_inputs(&mut self, value: u8);
+        fn coin_count(&self) -> &[u64];
+        fn timer_control(&self) -> u16;
+        fn set_timer_control(&mut self, value: u16);
+        fn frame(&self) -> u64;
+        fn set_frame(&mut self, value: u64);
+        fn pending_irqs(&self) -> u8;
+        fn set_pending_irqs(&mut self, value: u8);
+        fn native_blocks(&self) -> u64;
+        fn graphics_assets_addr(&self) -> usize;
+        fn main_rom(&self) -> &[u8];
         fn main_rom_mut(&mut self) -> &mut [u8];
-        fn sound_rom_addr(&mut self) -> usize;
-        fn sound_rom_len(&self) -> usize;
+        fn sound_rom(&self) -> &[u8];
         fn rom_region_crcs(&self) -> Vec<u32>;
 
         fn reset(&mut self);
@@ -134,6 +142,7 @@ mod ffi {
         fn state_crc(&mut self) -> u32;
         fn native_pixels(&mut self) -> &[u32];
         fn last_error(&self) -> String;
+        fn take_last_error(&mut self) -> String;
         fn stacked_sr_contains(&self, offset: usize) -> bool;
 
         fn audio_render(&mut self, interleaved_stereo: &mut [i16], max_frames: usize) -> usize;
@@ -154,7 +163,9 @@ mod ffi {
             writes: &[SpriteGroupWrite],
             resets: &[SpriteGroupReset],
             full_detail: bool,
-        );
+        ) -> u64;
+        fn clear_sprite_tracker(&mut self, token: u64);
+        fn sprite_enable_commandw_full_detail(&mut self);
         fn sprite_groups_active(&self) -> bool;
         fn sprite_slots(&self, out: &mut [SpriteGroupSlot]);
         fn sprite_current_root(&self, key: u64) -> SpriteGroupSlot;
@@ -165,8 +176,8 @@ mod ffi {
         fn sprite_summary(&self) -> String;
         fn sprite_report(&self) -> String;
 
-        fn install_video(&mut self, video: VideoConfig, enhancements: usize);
-        fn clear_video(&mut self);
+        fn install_video(&mut self, video: VideoConfig, enhancements: usize) -> u64;
+        fn clear_video(&mut self, token: u64);
         fn reset_video(&mut self);
         fn render_frame_now(&mut self);
         fn game_video_addr(&mut self) -> usize;
@@ -239,82 +250,108 @@ impl Machine {
         ca::cpu_ptr(state_mut(self)) as usize
     }
 
-    fn ram_addr(&mut self) -> usize {
-        state_mut(self).ram.as_mut_ptr() as usize
+    fn ram(&self) -> &[u8] {
+        &state(self).ram.0
     }
 
-    fn palette_addr(&mut self) -> usize {
-        state_mut(self).palette.as_mut_ptr() as usize
+    fn ram_mut(&mut self) -> &mut [u8] {
+        &mut state_mut(self).ram.0
     }
 
-    fn graphics_addr(&mut self) -> usize {
-        state_mut(self).graphics.as_mut_ptr() as usize
+    fn palette(&self) -> &[u8] {
+        &state(self).palette[..]
     }
 
-    fn control_addr(&mut self) -> usize {
-        state_mut(self).control.as_mut_ptr() as usize
+    fn palette_mut(&mut self) -> &mut [u8] {
+        &mut state_mut(self).palette[..]
     }
 
-    fn shared_addr(&mut self) -> usize {
-        state_mut(self).shared.as_mut_ptr() as usize
+    fn graphics(&self) -> &[u8] {
+        &state(self).graphics[..]
     }
 
-    fn inputs_addr(&mut self) -> usize {
-        state_mut(self).inputs.as_mut_ptr() as usize
+    fn graphics_mut(&mut self) -> &mut [u8] {
+        &mut state_mut(self).graphics[..]
     }
 
-    fn system_inputs_addr(&mut self) -> usize {
-        let state = state_mut(self);
-        (&raw mut state.system_inputs) as usize
+    fn control(&self) -> &[u8] {
+        &state(self).control
     }
 
-    fn coin_count_addr(&mut self) -> usize {
-        state_mut(self).coin_count.as_mut_ptr() as usize
+    fn control_mut(&mut self) -> &mut [u8] {
+        &mut state_mut(self).control
     }
 
-    fn timer_control_addr(&mut self) -> usize {
-        let state = state_mut(self);
-        (&raw mut state.timer_control) as usize
+    fn shared(&self) -> &[u8] {
+        &state(self).shared
     }
 
-    fn frame_addr(&mut self) -> usize {
-        let state = state_mut(self);
-        (&raw mut state.frame) as usize
+    fn shared_mut(&mut self) -> &mut [u8] {
+        &mut state_mut(self).shared
     }
 
-    fn pending_irqs_addr(&mut self) -> usize {
-        let state = state_mut(self);
-        (&raw mut state.pending_irqs) as usize
+    fn inputs(&self) -> &[u32] {
+        &state(self).inputs
     }
 
-    fn native_blocks_addr(&mut self) -> usize {
-        let state = state_mut(self);
-        (&raw mut state.native_blocks) as usize
+    fn inputs_mut(&mut self) -> &mut [u32] {
+        &mut state_mut(self).inputs
     }
 
-    fn graphics_assets_addr(&mut self) -> usize {
-        let state = state_mut(self);
-        (&raw mut state.graphics_assets) as usize
+    fn system_inputs(&self) -> u8 {
+        state(self).system_inputs
     }
 
-    fn main_rom_addr(&mut self) -> usize {
-        state_mut(self).roms.main.as_mut_ptr() as usize
+    fn set_system_inputs(&mut self, value: u8) {
+        state_mut(self).system_inputs = value;
     }
 
-    fn main_rom_len(&self) -> usize {
-        state(self).roms.main.len()
+    fn coin_count(&self) -> &[u64] {
+        &state(self).coin_count
+    }
+
+    fn timer_control(&self) -> u16 {
+        state(self).timer_control
+    }
+
+    fn set_timer_control(&mut self, value: u16) {
+        state_mut(self).timer_control = value;
+    }
+
+    fn frame(&self) -> u64 {
+        state(self).frame
+    }
+
+    fn set_frame(&mut self, value: u64) {
+        state_mut(self).frame = value;
+    }
+
+    fn pending_irqs(&self) -> u8 {
+        state(self).pending_irqs
+    }
+
+    fn set_pending_irqs(&mut self, value: u8) {
+        state_mut(self).pending_irqs = value;
+    }
+
+    fn native_blocks(&self) -> u64 {
+        state(self).native_blocks
+    }
+
+    fn graphics_assets_addr(&self) -> usize {
+        crate::video::GraphicsAssets::from_domain_ptr(&state(self).graphics_assets) as usize
+    }
+
+    fn main_rom(&self) -> &[u8] {
+        &state(self).roms.main
     }
 
     fn main_rom_mut(&mut self) -> &mut [u8] {
         &mut state_mut(self).roms.main
     }
 
-    fn sound_rom_addr(&mut self) -> usize {
-        state_mut(self).roms.sound.as_mut_ptr() as usize
-    }
-
-    fn sound_rom_len(&self) -> usize {
-        state(self).roms.sound.len()
+    fn sound_rom(&self) -> &[u8] {
+        &state(self).roms.sound
     }
 
     fn rom_region_crcs(&self) -> Vec<u32> {
@@ -338,7 +375,7 @@ impl Machine {
     }
 
     fn run_frame(&mut self) -> Result<bool, String> {
-        MachineState::run_frame(state_mut(self))
+        self.state.run_frame()
     }
 
     fn boundary(&mut self) -> i32 {
@@ -419,6 +456,10 @@ impl Machine {
         state(self).last_error().unwrap_or_default().to_owned()
     }
 
+    fn take_last_error(&mut self) -> String {
+        state_mut(self).take_last_error().unwrap_or_default()
+    }
+
     fn stacked_sr_contains(&self, offset: usize) -> bool {
         #[cfg(feature = "trace_stacked_sr")]
         {
@@ -475,7 +516,7 @@ impl Machine {
         writes: &[ffi::SpriteGroupWrite],
         resets: &[ffi::SpriteGroupReset],
         full_detail: bool,
-    ) {
+    ) -> u64 {
         let writes: Vec<rg::SpriteGroupWrite> = writes
             .iter()
             .map(|write| rg::SpriteGroupWrite {
@@ -496,7 +537,15 @@ impl Machine {
                 offset: reset.offset,
             })
             .collect();
-        state_mut(self).install_sprite_tracker(&writes, &resets, full_detail);
+        state_mut(self).install_sprite_tracker(&writes, &resets, full_detail)
+    }
+
+    fn clear_sprite_tracker(&mut self, token: u64) {
+        state_mut(self).clear_sprite_tracker(token);
+    }
+
+    fn sprite_enable_commandw_full_detail(&mut self) {
+        state_mut(self).enable_sprite_commandw_full_detail();
     }
 
     fn sprite_groups_active(&self) -> bool {
@@ -555,7 +604,7 @@ impl Machine {
         state(self).sprite_report()
     }
 
-    fn install_video(&mut self, video: ffi::VideoConfig, enhancements: usize) {
+    fn install_video(&mut self, video: ffi::VideoConfig, enhancements: usize) -> u64 {
         let enhancements: Option<Box<dyn f3rt_video::game::SpriteEnhancements>> =
             if enhancements == 0 {
                 None
@@ -565,11 +614,11 @@ impl Machine {
                     unsafe { Box::from_raw(enhancements as *mut crate::video::RenderEnhancements) };
                 Some(Box::new(boxed.into_inner()))
             };
-        state_mut(self).install_game_video(video_config(&video), enhancements);
+        state_mut(self).install_game_video(video_config(&video), enhancements)
     }
 
-    fn clear_video(&mut self) {
-        state_mut(self).clear_game_video();
+    fn clear_video(&mut self, token: u64) {
+        state_mut(self).clear_game_video(token);
     }
 
     fn reset_video(&mut self) {
@@ -585,7 +634,12 @@ impl Machine {
     }
 
     fn set_snapshot_target(&mut self, target: usize) {
-        state_mut(self).snapshot_target = rm::ffi::SnapshotSlot::from_usize(target);
+        let domain_ptr = crate::video::SceneSnapshot::into_domain_ptr(
+            target as *mut crate::video::SceneSnapshot,
+        );
+        // SAFETY: `target` is either 0 or the pinned `rust_video::SceneSnapshot` of a C++
+        // `SceneSnapshot` whose copy-assignment mutates in place and whose destructor detaches it.
+        state_mut(self).snapshot_target = unsafe { rm::ffi::SnapshotSlot::from_raw(domain_ptr) };
     }
 
     fn set_video_probe(&mut self, callback: usize, userdata: usize) {

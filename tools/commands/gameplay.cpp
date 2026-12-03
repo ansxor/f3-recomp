@@ -22,28 +22,29 @@ namespace {
 
 void print_failure_state(const Machine &m, uint64_t seed, uint64_t frame,
                          const std::string &error) {
-    f3_cc_flush(const_cast<f3_cpu *>(&m.cpu));
+    auto &cpu = const_cast<f3_cpu &>(m.cpu());
+    f3_cc_flush(&cpu);
     std::cerr << "REGRESSION FAILURE: " << error << "\n"
               << "  seed: " << seed << "\n"
               << "  frame: " << frame << "\n"
-              << "  pc: 0x" << std::hex << m.cpu.pc << std::dec << "\n"
-              << "  sr: 0x" << std::hex << m.cpu.sr << std::dec << " halted: " << int(m.cpu.halted)
-              << " stopped: " << int(m.cpu.stopped) << "\n"
-              << "  steps: " << m.cpu.steps << " native_blocks: " << m.native_blocks << "\n";
+              << "  pc: 0x" << std::hex << cpu.pc << std::dec << "\n"
+              << "  sr: 0x" << std::hex << cpu.sr << std::dec << " halted: " << int(cpu.halted)
+              << " stopped: " << int(cpu.stopped) << "\n"
+              << "  steps: " << cpu.steps << " native_blocks: " << m.native_blocks() << "\n";
 
     std::cerr << "  registers:\n";
     for (int i = 0; i < 8; ++i) {
         std::cerr << "    d" << i << "=0x" << std::hex << std::setw(8) << std::setfill('0')
-                  << m.cpu.d[i] << " a" << i << "=0x" << std::setw(8) << std::setfill('0')
-                  << m.cpu.a[i] << std::dec << "\n";
+                  << cpu.d[i] << " a" << i << "=0x" << std::setw(8) << std::setfill('0')
+                  << cpu.a[i] << std::dec << "\n";
     }
 
-    std::cerr << "  stack dump (a7=0x" << std::hex << m.cpu.a[7] << std::dec << "):\n";
+    std::cerr << "  stack dump (a7=0x" << std::hex << cpu.a[7] << std::dec << "):\n";
     for (int i = 0; i < 8; ++i) {
-        uint32_t addr = m.cpu.a[7] + uint32_t(i * 4);
+        uint32_t addr = cpu.a[7] + uint32_t(i * 4);
         std::cerr << "    stk+" << std::setw(2) << std::setfill(' ') << (i * 4) << " (0x"
                   << std::hex << addr << "): 0x" << std::setw(8) << std::setfill('0')
-                  << f3_read32(const_cast<f3_cpu *>(&m.cpu), addr) << std::dec << "\n";
+                  << f3_read32(&cpu, addr) << std::dec << "\n";
     }
 }
 
@@ -138,9 +139,9 @@ int cmd_gameplay(int argc, char **argv) try {
     auto &m = runner.machine();
 
     bool run_ok = runner.run_frames(target_frames, [&](uint64_t frame) -> bool {
-        if (m.cpu.halted) {
+        if (m.cpu().halted) {
             std::ostringstream ss;
-            ss << "CPU halted at PC 0x" << std::hex << m.cpu.pc;
+            ss << "CPU halted at PC 0x" << std::hex << m.cpu().pc;
             print_failure_state(m, seed, frame, ss.str());
             return false;
         }
@@ -167,7 +168,7 @@ int cmd_gameplay(int argc, char **argv) try {
 
     const auto elapsed = std::chrono::steady_clock::now() - start_time;
     const double elapsed_sec = std::chrono::duration<double>(elapsed).count();
-    const double fps = elapsed_sec > 0 ? double(m.frame) / elapsed_sec : 0.0;
+    const double fps = elapsed_sec > 0 ? double(m.frame()) / elapsed_sec : 0.0;
 
     const uint32_t frame_crc = crc32(reinterpret_cast<const uint8_t *>(m.native_pixels().data()),
                                      m.native_pixels().size() * 4);
@@ -185,20 +186,22 @@ int cmd_gameplay(int argc, char **argv) try {
     }
 
     if (json_output) {
+        const auto &cpu = m.cpu();
         std::cout << "{\"status\":\"SUCCESS\",\"set\":\"" << json_escape(cfg.set) << "\",\"seed\":" << seed
-                  << ",\"frames\":" << m.frame << ",\"pc\":\"0x" << std::hex << m.cpu.pc
+                  << ",\"frames\":" << m.frame() << ",\"pc\":\"0x" << std::hex << cpu.pc
                   << "\",\"frame_crc\":\"0x" << frame_crc
-                  << "\",\"steps\":" << std::dec << m.cpu.steps
-                  << ",\"native_blocks\":" << m.native_blocks
+                  << "\",\"steps\":" << std::dec << cpu.steps
+                  << ",\"native_blocks\":" << m.native_blocks()
                   << ",\"audio_frames\":" << runner.audio_frames()
                   << ",\"audio_peak\":" << runner.audio_peak()
                   << ",\"nonzero_samples\":" << runner.nonzero_samples() << ",\"fps\":" << fps
                   << "}\n";
     } else {
-        std::cout << "SUCCESS set=" << cfg.set << " seed=" << seed << " frames=" << m.frame
-                  << " pc=0x" << std::hex << m.cpu.pc << " frame_crc=0x"
-                  << frame_crc << std::dec << " steps=" << m.cpu.steps
-                  << " native_blocks=" << m.native_blocks
+        const auto &cpu = m.cpu();
+        std::cout << "SUCCESS set=" << cfg.set << " seed=" << seed << " frames=" << m.frame()
+                  << " pc=0x" << std::hex << cpu.pc << " frame_crc=0x"
+                  << frame_crc << std::dec << " steps=" << cpu.steps
+                  << " native_blocks=" << m.native_blocks()
                   << " audio_frames=" << runner.audio_frames()
                   << " audio_peak=" << runner.audio_peak()
                   << " nonzero_samples=" << runner.nonzero_samples() << " fps=" << std::fixed

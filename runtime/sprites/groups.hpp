@@ -40,7 +40,6 @@ public:
     void enable_commandw_full_detail();
 
     SpriteGroupSlot current_root(uint64_t key) const;
-    void note_write(uint32_t address, unsigned width);
     void count_ambiguity();
     void frame_end();
     void reset();
@@ -50,8 +49,8 @@ public:
 
 private:
     Machine &m_machine;
+    uint64_t m_token = 0;
     mutable std::array<SpriteGroupSlot, SPRITE_SLOTS> m_slots_cache{};
-    bool m_full_detail = false;
 };
 
 } // namespace f3rt

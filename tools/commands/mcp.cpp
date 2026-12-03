@@ -389,10 +389,9 @@ public:
             m_verifier = std::make_unique<OracleVerifier>(machine->graphics_assets, machine->roms.video);
         } else if (!game_video) {
             m_oracle = std::make_unique<Video>(machine->graphics_assets, machine->roms.video);
-            Machine *raw = machine.get();
-            Video *oracle = m_oracle.get();
-            machine->inspect_scanout = [raw, oracle](std::span<uint32_t> pixels) {
-                oracle->render_frame(raw->palette, raw->graphics, raw->control, pixels);
+                        Video *oracle = m_oracle.get();
+            machine->inspect_scanout = [oracle](const ScanoutFrame &scanout) {
+                oracle->render_frame(scanout.palette, scanout.graphics, scanout.control, scanout.pixels);
             };
         }
         if (!eeprom.empty()) machine->load_eeprom(eeprom);
@@ -403,7 +402,7 @@ public:
 
         Machine &m = *m_machine;
         return {{"set", m_set},
-                {"frame", m.frame},
+                {"frame", m.frame()},
                 {"state_size", m.state_size()},
                 {"sample_rate", m.audio_sample_rate()},
                 {"width", unsigned(geometry::NATIVE_WIDTH)},
@@ -423,7 +422,7 @@ public:
         Machine &m = machine();
         m.reset();
         if (m_verifier) m_verifier->reset();
-        return {{"frame", m.frame}, {"pc", m.cpu.pc}, {"state_crc", crc_text(m.state_crc())}};
+        return {{"frame", m.frame()}, {"pc", m.cpu().pc}, {"state_crc", crc_text(m.state_crc())}};
     }
 
 json step(const Args &p) {
@@ -480,12 +479,12 @@ json step(const Args &p) {
             ++run;
             drain();
             if (diff) {
-                if (m.frame < diff_ready_frame) {
+                if (m.frame() < diff_ready_frame) {
                     ++skipped; // the FDP oracle is not meaningful during boot (see VIDEO_DIFF_MIN_FRAME)
                 } else {
                     ++compared;
                     try {
-                        m_verifier->compare_layers(m, *m.game_video, m.frame, mask);
+                        m_verifier->compare_layers(m, *m.game_video, m.frame(), mask);
                     } catch (const std::exception &e) {
                         video_error = e.what();
                         stopped = true;
@@ -493,7 +492,7 @@ json step(const Args &p) {
                     }
                 }
             }
-            if ((!ok || m.cpu.halted) && stop_on_halt) {
+            if ((!ok || m.cpu().halted) && stop_on_halt) {
                 stopped = true;
                 break;
             }
@@ -501,12 +500,12 @@ json step(const Args &p) {
         wav.reset();
 
         json r{{"frames_run", run},
-               {"frame", m.frame},
-               {"pc", m.cpu.pc},
-               {"steps", m.cpu.steps},
-               {"native_blocks", m.native_blocks},
-               {"halted", bool(m.cpu.halted)},
-               {"cpu_stopped", bool(m.cpu.stopped)},
+               {"frame", m.frame()},
+               {"pc", m.cpu().pc},
+               {"steps", m.cpu().steps},
+               {"native_blocks", m.native_blocks()},
+               {"halted", bool(m.cpu().halted)},
+               {"cpu_stopped", bool(m.cpu().stopped)},
                {"stopped", stopped},
                {"audio_frames", audio_frames},
                {"audio_peak", peak},
@@ -542,8 +541,8 @@ json step(const Args &p) {
         const auto sys = p.num<uint8_t>("system_inputs");
         const bool has_mask = p.has("mask");
         if (!has_mask) p.forbid({"port", "pressed"}, "set_input without 'mask'");
-        if (all && all->size() > m.inputs.size())
-            throw std::runtime_error("inputs holds at most " + std::to_string(m.inputs.size()) + " ports");
+        if (all && all->size() > m.inputs().size())
+            throw std::runtime_error("inputs holds at most " + std::to_string(m.inputs().size()) + " ports");
         uint32_t mask = 0;
         uint8_t port = 0;
         bool pressed = true;
@@ -551,21 +550,21 @@ json step(const Args &p) {
             mask = p.require_num<uint32_t>("mask");
             port = p.num_or<uint8_t>("port", 0);
             pressed = p.boolean("pressed").value_or(true);
-            if (port >= m.inputs.size()) throw std::runtime_error("port out of range");
+            if (port >= m.inputs().size()) throw std::runtime_error("port out of range");
         }
         if (all)
-            for (size_t i = 0; i < all->size(); ++i) m.inputs[i] = (*all)[i];
-        if (sys) m.system_inputs = *sys;
+            for (size_t i = 0; i < all->size(); ++i) m.inputs()[i] = (*all)[i];
+        if (sys) m.set_system_inputs(*sys);
         if (has_mask) m.set_input(port, mask, pressed);
         json inputs = json::array();
-        for (const uint32_t v : m.inputs) inputs.push_back(v);
-        return {{"inputs", std::move(inputs)}, {"system_inputs", unsigned(m.system_inputs)}};
+        for (const uint32_t v : m.inputs()) inputs.push_back(v);
+        return {{"inputs", std::move(inputs)}, {"system_inputs", unsigned(m.system_inputs())}};
     }
 
     json regs() {
         Machine &m = machine();
         // Pending lazy condition codes are materialised on a copy: flushing the live CPU would change state_crc.
-        f3_cpu c = m.cpu;
+        f3_cpu c = m.cpu();
         f3_cc_flush(&c);
         json d = json::array(), a = json::array();
         for (int i = 0; i < 8; ++i) {
@@ -576,12 +575,12 @@ json step(const Args &p) {
                 {"usp", c.usp},    {"isp", c.ssp},         {"msp", c.msp},       {"vbr", c.vbr},
                 {"sfc", c.sfc},    {"dfc", c.dfc},         {"cacr", c.cacr},     {"caar", c.caar},
                 {"halted", bool(c.halted)}, {"stopped", bool(c.stopped)},        {"steps", c.steps},
-                {"frame", m.frame}, {"native_blocks", m.native_blocks}};
+                {"frame", m.frame()}, {"native_blocks", m.native_blocks()}};
     }
 
     json crc() {
         Machine &m = machine();
-        return {{"frame", m.frame}, {"frame_crc", crc_text(frame_crc(m))}, {"state_crc", crc_text(m.state_crc())}};
+        return {{"frame", m.frame()}, {"frame_crc", crc_text(frame_crc(m))}, {"state_crc", crc_text(m.state_crc())}};
     }
 
 json read(const Args &p) {
@@ -708,7 +707,7 @@ json read(const Args &p) {
         } else {
             load_blob_atomic(m, base64_decode(*b64));
         }
-        return {{"frame", m.frame}, {"pc", m.cpu.pc}, {"state_crc", crc_text(m.state_crc())}};
+        return {{"frame", m.frame()}, {"pc", m.cpu().pc}, {"state_crc", crc_text(m.state_crc())}};
     }
 
     // PNG bytes of the current native frame, plus the metadata object. `path` (optional) also writes a file:
@@ -719,7 +718,7 @@ json read(const Args &p) {
         const unsigned width = unsigned(geometry::NATIVE_WIDTH);
         const unsigned height = unsigned(px.size() / geometry::NATIVE_WIDTH);
         auto png = encode_png(px, width, height);
-        json r{{"width", width}, {"height", height}, {"frame", m.frame}, {"frame_crc", crc_text(frame_crc(m))},
+        json r{{"width", width}, {"height", height}, {"frame", m.frame()}, {"frame_crc", crc_text(frame_crc(m))},
                {"mime_type", "image/png"}, {"png_bytes", png.size()}};
         if (const auto path = p.str("path")) {
             const std::filesystem::path file(*path);
@@ -742,14 +741,14 @@ json sprites(const Args &p) {
                                      " entries per frame)");
         const bool start_flip = p.boolean("start_flipscreen").value_or(false);
         const bool drawn_only = p.boolean("drawn_only").value_or(true);
-        const std::span<const uint8_t> ram = std::span<const uint8_t>(m.graphics).first(SPRITE_RAM_SIZE);
+        const std::span<const uint8_t> ram = std::span<const uint8_t>(m.graphics()).first(SPRITE_RAM_SIZE);
         SpriteRamState start;
         start.bank = start_bank != 0;
         start.flipscreen = start_flip;
         const SpriteWalkResult walk =
             walk_sprite_list(ram, start, limit, int(geometry::FIRST_LINE), int(geometry::HEIGHT));
         json r = sprites_json(m, walk, start, drawn_only);
-        r["frame"] = m.frame;
+        r["frame"] = m.frame();
         r["address"] = GRAPHICS_BASE;
         const std::span<const uint32_t> writer_pcs = m.sprite_writers();
         if (!writer_pcs.empty()) {
@@ -771,15 +770,15 @@ json sprites(const Args &p) {
         if (!m_video_diff) throw std::runtime_error("video_diff needs init with video_diff:true (FDP oracle)");
         const unsigned mask = layer_mask(p, "layer_mask");
         const uint64_t ready_frame = p.num_or<uint64_t>("min_frame", VIDEO_DIFF_MIN_FRAME);
-        json r{{"frame", m.frame}, {"layer_mask", mask}, {"ready_frame", ready_frame}};
-        if (m.frame < ready_frame) {
+        json r{{"frame", m.frame()}, {"layer_mask", mask}, {"ready_frame", ready_frame}};
+        if (m.frame() < ready_frame) {
             r["ok"] = nullptr;
             r["skipped"] = true;
             return r;
         }
         r["skipped"] = false;
         try {
-            m_verifier->compare_layers(m, *m.game_video, m.frame, mask);
+            m_verifier->compare_layers(m, *m.game_video, m.frame(), mask);
             r["ok"] = true;
         } catch (const std::exception &e) {
             r["ok"] = false;
@@ -826,11 +825,11 @@ private:
     }
 
     static std::vector<uint8_t> region_bytes(Machine &m, const Region &region) {
-        if (region.name == "ram") return {m.ram.begin(), m.ram.end()};
-        if (region.name == "graphics") return {m.graphics.begin(), m.graphics.end()};
-        if (region.name == "palette") return {m.palette.begin(), m.palette.end()};
-        if (region.name == "control") return {m.control.begin(), m.control.end()};
-        if (region.name == "shared") return {m.shared.begin(), m.shared.end()};
+        if (region.name == "ram") return {m.ram().begin(), m.ram().end()};
+        if (region.name == "graphics") return {m.graphics().begin(), m.graphics().end()};
+        if (region.name == "palette") return {m.palette().begin(), m.palette().end()};
+        if (region.name == "control") return {m.control().begin(), m.control().end()};
+        if (region.name == "shared") return {m.shared().begin(), m.shared().end()};
         const std::span<const uint32_t> writer_pcs = m.sprite_writers();
         if (writer_pcs.empty()) throw std::runtime_error("sprite_writers is off: init with sprite_writers:true");
         std::vector<uint8_t> out;

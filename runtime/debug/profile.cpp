@@ -368,31 +368,48 @@ void IndirectWatch::flush() {
 extern "C" void f3_profile_indirect(uint32_t site, uint32_t target) {
     if (active_indirect) active_indirect->record(site, target);
 }
+extern "C" size_t f3_profile_cold_record(unsigned region, uint32_t crc, uint32_t address,
+                                         char *out_message, size_t capacity) noexcept {
+    char message[384];
+    const int written = std::snprintf(
+        message, sizeof(message),
+        "F3 PROFILE SLIM ABORT: removed %s block address=0x%08x ROM_CRC=0x%08x; "
+        "re-profile with a full -DF3_PROFILE_INSTRUMENT=ON build and --profile-out FILE",
+        region < 2 ? names[region] : "unknown", address, crc);
+    const size_t len =
+        written < 0 ? 0 : std::min<size_t>(static_cast<size_t>(written), sizeof(message) - 1);
+    if (out_message && capacity > 0) {
+        const size_t copy_len = std::min(len, capacity - 1);
+        std::memcpy(out_message, message, copy_len);
+        out_message[copy_len] = '\0';
+    }
+    try {
+        const auto log_path =
+            active ? active->path().string() + ".cold-hits" : std::string("f3-cold-hits.log");
+        std::fprintf(stderr, "%s\n", message);
+        FILE *log = std::fopen(log_path.c_str(), "a");
+        if (log) {
+            bool failed = std::fprintf(log, "%s\n", message) < 0 || std::fflush(log) != 0;
+#if defined(F3_PROFILE_INSTRUMENT) || defined(F3_PROFILE_SLIM_ENABLED)
+            failed = failed || fsync(fileno(log)) != 0;
+#endif
+            std::fclose(log);
+            if (failed) std::fprintf(stderr, "COLD-HIT RECORD FAILED: %s\n", log_path.c_str());
+            else std::fprintf(stderr, "Cold hit recorded: %s\n", log_path.c_str());
+        } else std::fprintf(stderr, "COLD-HIT RECORD FAILED: %s\n", log_path.c_str());
+        if (active) {
+            active->record_miss(region, crc, address);
+        }
+    } catch (const std::exception &error) {
+        std::fprintf(stderr, "COLD-HIT PROFILE FAILED: %s\n", error.what());
+    } catch (...) {
+        std::fprintf(stderr, "COLD-HIT PROFILE FAILED: unknown exception\n");
+    }
+    return len;
+}
 extern "C" [[noreturn]] void f3_profile_cold_abort(unsigned region, uint32_t crc,
                                                    uint32_t address) {
-    const auto log_path = active ? active->path().string() + ".cold-hits" : "f3-cold-hits.log";
     char message[384];
-    std::snprintf(message, sizeof(message),
-                  "F3 PROFILE SLIM ABORT: removed %s block address=0x%08x ROM_CRC=0x%08x; "
-                  "re-profile with a full -DF3_PROFILE_INSTRUMENT=ON build and --profile-out FILE",
-                  region < 2 ? names[region] : "unknown", address, crc);
-    std::fprintf(stderr, "%s\n", message);
-    FILE *log = std::fopen(log_path.c_str(), "a");
-    if (log) {
-        bool failed = std::fprintf(log, "%s\n", message) < 0 || std::fflush(log) != 0;
-#if defined(F3_PROFILE_INSTRUMENT) || defined(F3_PROFILE_SLIM_ENABLED)
-        failed = failed || fsync(fileno(log)) != 0;
-#endif
-        std::fclose(log);
-        if (failed) std::fprintf(stderr, "COLD-HIT RECORD FAILED: %s\n", log_path.c_str());
-        else std::fprintf(stderr, "Cold hit recorded: %s\n", log_path.c_str());
-    } else std::fprintf(stderr, "COLD-HIT RECORD FAILED: %s\n", log_path.c_str());
-    if (active) {
-        try {
-            active->record_miss(region, crc, address);
-        } catch (const std::exception &error) {
-            std::fprintf(stderr, "COLD-HIT PROFILE FAILED: %s\n", error.what());
-        }
-    }
+    f3_profile_cold_record(region, crc, address, message, sizeof(message));
     throw std::runtime_error(message);
 }

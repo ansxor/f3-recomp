@@ -27,16 +27,18 @@ std::vector<rust_machine::SpriteGroupReset> rust_resets(const SpriteGroupTable &
 
 SpriteGroupTracker::SpriteGroupTracker(Machine &machine, const SpriteGroupTable &table,
                                        bool full_detail)
-    : m_machine(machine), m_full_detail(full_detail) {
+    : m_machine(machine) {
     const auto writes = rust_writes(table);
     const auto resets = rust_resets(table);
-    m_machine.inner().install_sprite_tracker(
+    m_token = m_machine.inner().install_sprite_tracker(
         rust::Slice<const rust_machine::SpriteGroupWrite>(writes.data(), writes.size()),
         rust::Slice<const rust_machine::SpriteGroupReset>(resets.data(), resets.size()),
         full_detail);
 }
 
-SpriteGroupTracker::~SpriteGroupTracker() = default;
+SpriteGroupTracker::~SpriteGroupTracker() {
+    m_machine.inner().clear_sprite_tracker(m_token);
+}
 
 std::optional<uint32_t> MachineRam::offset16(uint32_t address) const {
     const uint32_t a = address & 0xffffff;
@@ -52,7 +54,7 @@ std::optional<int16_t> MachineRam::read_ram16(uint32_t address) const {
     return int16_t(uint16_t(m_ram[*offset]) << 8 | m_ram[*offset + 1]);
 }
 
-MachineRam SpriteGroupTracker::ram() const { return MachineRam(m_machine.ram); }
+MachineRam SpriteGroupTracker::ram() const { return MachineRam(m_machine.ram()); }
 
 std::span<const uint8_t> SpriteGroupTracker::main_rom() const { return m_machine.main_rom(); }
 
@@ -74,9 +76,9 @@ std::uintptr_t SpriteGroupTracker::rust_handle() const {
     return m_machine.inner().sprite_tracker_addr();
 }
 
-void SpriteGroupTracker::enable_commandw_full_detail() { m_full_detail = true; }
-
-void SpriteGroupTracker::note_write(uint32_t, unsigned) {}
+void SpriteGroupTracker::enable_commandw_full_detail() {
+    m_machine.inner().sprite_enable_commandw_full_detail();
+}
 
 void SpriteGroupTracker::count_ambiguity() { m_machine.inner().sprite_count_ambiguity(); }
 

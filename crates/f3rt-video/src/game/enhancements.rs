@@ -356,4 +356,158 @@ mod tests {
              full detail: frames=2 expanded_objects=0 expanded_sprites=0\n"
         );
     }
+
+    #[test]
+    fn full_detail_expands_into_sprites_held_by_flicker_hold_and_resets_on_missing_counter() {
+        use f3rt_sprites::commandw::{
+            BODY_SINGLE_PC, DESC_TABLE_ADDR, OBJ_COLOR_OFF, OBJ_FLAGS0_OFF, OBJ_FLAGS1_OFF,
+            OBJ_FULL_DETAIL_DESC_OFF, OBJ_SCREEN_X_OFF, OBJ_SCREEN_Y_OFF, SIZE_OFFSET_TABLE_ADDR,
+        };
+        use f3rt_sprites::groups::{CpuRegs, SpriteGroupWrite};
+        use f3rt_sprites::presentation::GRAPHICS_BASE;
+
+        const OBJ_ADDR: u32 = RAM_BASE + 0x400;
+        const WRITES: [SpriteGroupWrite; 1] = [SpriteGroupWrite {
+            pc: BODY_SINGLE_PC,
+            base: 8 + 3, // A3
+            lane: 3,     // XY
+            group_class: 1,
+            shift: 8,
+            x_offset: OBJ_SCREEN_X_OFF as u16,
+            y_offset: OBJ_SCREEN_Y_OFF as u16,
+        }];
+
+        let mut rom = vec![0u8; 0x0d0000];
+        let desc_ptr = 0x010000usize;
+        rom[DESC_TABLE_ADDR + 4..DESC_TABLE_ADDR + 8]
+            .copy_from_slice(&(desc_ptr as u32).to_be_bytes());
+        rom[desc_ptr..desc_ptr + 2].copy_from_slice(&1u16.to_be_bytes());
+        rom[desc_ptr + 2..desc_ptr + 4].copy_from_slice(&1u16.to_be_bytes());
+        let hdr = desc_ptr + 4;
+        for (i, delta) in [10u16, 10, 14].into_iter().enumerate() {
+            rom[hdr + i * 2..hdr + i * 2 + 2].copy_from_slice(&delta.to_be_bytes());
+        }
+        for (i, tile) in [10u16, 11, 12, 13].into_iter().enumerate() {
+            rom[hdr + 6 + i * 2..hdr + 8 + i * 2].copy_from_slice(&tile.to_be_bytes());
+        }
+        let zero_tbl = 0x020000usize;
+        for dim in 0..8usize {
+            rom[SIZE_OFFSET_TABLE_ADDR + dim * 4..SIZE_OFFSET_TABLE_ADDR + dim * 4 + 4]
+                .copy_from_slice(&(zero_tbl as u32).to_be_bytes());
+        }
+
+        let write_obj = |ram: &mut [u8], screen_x: i16, screen_y: i16| {
+            let base = (OBJ_ADDR & 0x1ffff) as usize;
+            ram[base + OBJ_FLAGS0_OFF] = 0x80; // visible, screen-space
+            ram[base + OBJ_FLAGS1_OFF] = 0x04; // lod = 1 (non-zero triggers full detail)
+            ram[base + OBJ_SCREEN_X_OFF..base + OBJ_SCREEN_X_OFF + 2]
+                .copy_from_slice(&screen_x.to_be_bytes());
+            ram[base + OBJ_SCREEN_Y_OFF..base + OBJ_SCREEN_Y_OFF + 2]
+                .copy_from_slice(&screen_y.to_be_bytes());
+            ram[base + OBJ_COLOR_OFF] = 5;
+            ram[base + OBJ_FULL_DETAIL_DESC_OFF..base + OBJ_FULL_DETAIL_DESC_OFF + 2]
+                .copy_from_slice(&1u16.to_be_bytes());
+        };
+
+        let mut ram = ram_with_frame(4);
+        write_obj(&mut ram, 248, 120);
+
+        let mut tracker = SpriteGroupTracker::new(SpriteGroupTable {
+            writes: &WRITES,
+            resets: &[],
+        });
+        tracker.enable_commandw_full_detail();
+        let regs = CpuRegs {
+            pc: BODY_SINGLE_PC,
+            d: [0; 8],
+            a: [0, 0, 0, OBJ_ADDR, 0, 0, 0],
+        };
+        tracker.note_write(GRAPHICS_BASE + 4, 4, &regs, MachineRam::new(&ram), 4);
+        let group = tracker.slot(0);
+        assert_ne!(group.key, 0);
+
+        // Full detail runs first (expands class 1 body), then flicker hold caches the expanded
+        // 4-tile grid (class 1) anchored to class 2.
+        let mut enhancements = RenderEnhancements::new(COUNTER);
+        enhancements.push_full_detail(16, 224);
+        enhancements.push_flicker_hold(FlickerHoldConfig {
+            group_class: 1,
+            anchor_class: 2,
+            ..config(true)
+        });
+
+        let expanded_source = SceneSprite {
+            tile: 999,
+            group: group.key,
+            group_x: group.x,
+            group_y: group.y,
+            group_pc: group.pc,
+            blend_weight: 1.0,
+            ..SceneSprite::default()
+        };
+        let anchor = SceneSprite {
+            group: pack_group_key(OBJ_ADDR, 2, 0, 0),
+            group_x: 70 << 8,
+            group_y: 40 << 8,
+            blend_weight: 1.0,
+            ..SceneSprite::default()
+        };
+        let mut out = Vec::new();
+        enhancements.present(
+            &[expanded_source, anchor],
+            Some(SpriteGroupsView::new(&tracker, &ram, &rom)),
+            false,
+            &mut out,
+        );
+        assert_eq!(out.len(), 5, "1 sprite must expand to 4 + 1 anchor");
+        let expanded_tiles: Vec<u32> = out[..4].iter().map(|s| s.tile).collect();
+        assert_eq!(expanded_tiles, vec![10, 11, 12, 13]);
+        assert!(out[..4].iter().all(|s| s.blend_weight == 1.0 / 3.0));
+        let initial_x: Vec<i32> = out[..4].iter().map(|s| s.x).collect();
+
+        // Next game frame: class-2 body drops out while anchor shifts +5; flicker hold must hold
+        // all 4 expanded tiles and shift them by +5.
+        let mut ram5 = ram_with_frame(5);
+        write_obj(&mut ram5, 248, 120);
+        let mut moved_anchor = anchor;
+        moved_anchor.group_x += 5 << 8;
+        enhancements.present(
+            &[moved_anchor],
+            Some(SpriteGroupsView::new(&tracker, &ram5, &rom)),
+            false,
+            &mut out,
+        );
+        assert_eq!(out.len(), 5, "all 4 expanded tiles must be held");
+        let held_tiles: Vec<u32> = out[..4].iter().map(|s| s.tile).collect();
+        assert_eq!(held_tiles, vec![10, 11, 12, 13]);
+        let held_x: Vec<i32> = out[..4].iter().map(|s| s.x).collect();
+        assert_eq!(
+            held_x,
+            initial_x.iter().map(|x| x + (5 << 8)).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            enhancements.report(),
+            "full detail: frames=2 expanded_objects=1 expanded_sprites=4\n\
+             flicker hold test: held_frames=1 drops=0 anchor_missing=0\n"
+        );
+
+        // Missing frame counter resets both stages and passes through unchanged.
+        enhancements.present(
+            &[moved_anchor],
+            Some(SpriteGroupsView::new(&tracker, &ram5[..8], &rom)),
+            false,
+            &mut out,
+        );
+        assert_eq!(out, vec![moved_anchor]);
+
+        // Resuming after reset must not resurrect pre-reset held sprites.
+        let ram6 = ram_with_frame(6);
+        enhancements.present(
+            &[moved_anchor],
+            Some(SpriteGroupsView::new(&tracker, &ram6, &rom)),
+            false,
+            &mut out,
+        );
+        assert_eq!(out, vec![moved_anchor]);
+    }
 }

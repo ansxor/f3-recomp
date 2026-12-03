@@ -16,7 +16,7 @@
 namespace f3rt {
 namespace {
 
-bool boot_complete(const Machine &m) { return m.cpu.cacr == 1; }
+bool boot_complete(const Machine &m) { return m.cpu().cacr == 1; }
 
 const GameBoot BOOT{&boot_complete, 1200};
 

@@ -12,7 +12,8 @@ use f3rt_audio::audio::{Audio, AudioPerformanceStats, decode_sample_words};
 use f3rt_audio::hle::driver_layout::DriverLayout;
 use f3rt_audio::hle::events::SAMPLE_RATE;
 use f3rt_audio::memory_map::SHARED_RAM_SIZE as AUDIO_SHARED_RAM_SIZE;
-use f3rt_eeprom::{Eeprom, FILE_BYTES, LoadError, STATE_BYTES};
+use f3rt_audio::snapshot::AudioSnapshot;
+use f3rt_eeprom::{CanonicalEeprom, Eeprom, FILE_BYTES, LoadError, STATE_BYTES};
 use f3rt_sprites::groups::{
     CpuRegs, SpriteGroupReset, SpriteGroupTable, SpriteGroupTracker, SpriteGroupWrite,
 };
@@ -24,9 +25,9 @@ use f3rt_video::game::enhancements::SpriteGroupsView;
 use f3rt_video::game::video::FrameSpritePresentation;
 use f3rt_video::game::{GameVideo, SpriteEnhancements, VideoRam, VideoStage};
 
-use crate::cpu_abi::{F3Block, F3Cpu, f3_cc_flush, f3_set_sr};
+use crate::cpu_abi::{F3Block, F3BlockFn, F3Cpu, f3_cc_flush, f3_set_sr};
 use crate::crc32::crc32;
-use crate::ffi::{ProbeHook, ScanoutHook, SnapshotSlot};
+use crate::ffi::{OwnedCpu, OwnedMachineState, ProbeHook, ScanoutHook, SnapshotSlot};
 use crate::memory_map::*;
 use crate::state_io::{
     CANONICAL_F3CPU_BYTES, CANONICAL_MACHINE_CLOCKS_BYTES, CanonicalF3Cpu, CanonicalMachineClocks,
@@ -166,8 +167,15 @@ impl StackedSrBits {
 
 /// `f3rt::Machine`'s state. `Machine` boxes this so `cpu.runtime` and the direct memory windows can
 /// point at it for the machine's lifetime.
+/// Outcome of preparing one dispatch step: either finished or ready to invoke a generated C block
+/// after releasing the short `&mut MachineState` borrow.
+pub(crate) enum DispatchStep {
+    Done(i32),
+    Execute(F3BlockFn),
+}
+
 pub struct MachineState {
-    pub cpu: F3Cpu,
+    pub cpu: OwnedCpu,
     pub ram: Box<AlignedRam>,
     pub palette: Box<[u8; PALETTE_RAM_SIZE]>,
     pub graphics: Box<[u8; GRAPHICS_RAM_SIZE]>,
@@ -182,9 +190,11 @@ pub struct MachineState {
     pub inspect_scanout: Option<ScanoutHook>,
     /// Render-only sprite group and behaviour tracking; null = feature off. Never serialized.
     pub sprites: Option<SpriteGroupTracker>,
+    sprites_generation: u64,
     /// Host-only per-slot writer attribution (one PC per 16-byte sprite RAM entry); never serialized.
     pub sprite_writers: Option<Box<[u32; 0x1000]>>,
     pub game_video: Option<GameVideo>,
+    video_generation: u64,
     /// External capture slot installed by the C++ `GameVideo::set_snapshot_target`, or null.
     pub snapshot_target: Option<SnapshotSlot>,
     /// Pipeline-stage probe installed by the C++ `GameVideo::set_probe`, or null.
@@ -236,24 +246,32 @@ enum Region {
 
 /// Stable-address handle over [`MachineState`]; field access goes through `Deref`.
 pub struct Machine {
-    state: Box<MachineState>,
+    state: OwnedMachineState,
 }
 
 impl std::ops::Deref for Machine {
     type Target = MachineState;
 
     fn deref(&self) -> &MachineState {
-        &self.state
+        self.state.as_ref()
     }
 }
 
 impl std::ops::DerefMut for Machine {
     fn deref_mut(&mut self) -> &mut MachineState {
-        &mut self.state
+        self.state.as_mut()
     }
 }
 
 impl Machine {
+    pub fn dispatch(&mut self) -> i32 {
+        self.state.dispatch()
+    }
+
+    pub fn run_frame(&mut self) -> Result<bool, String> {
+        self.state.run_frame()
+    }
+
     /// `Machine::Machine(RomSet)`: validates the configuration and cold-resets the board.
     pub fn new(mut roms: MachineConfig) -> Result<Machine, String> {
         let main_len = roms.main.len();
@@ -321,8 +339,8 @@ impl Machine {
             inputs[3] = 0xffff_0000;
         }
 
-        let state = Box::new(MachineState {
-            cpu: F3Cpu::default(),
+        let state = OwnedMachineState::new(MachineState {
+            cpu: OwnedCpu::new(),
             ram: crate::ffi::boxed_zeroed_ram(),
             palette: vec![0u8; PALETTE_RAM_SIZE]
                 .into_boxed_slice()
@@ -339,8 +357,10 @@ impl Machine {
             graphics_assets,
             inspect_scanout: None,
             sprites: None,
+            sprites_generation: 0,
             sprite_writers: None,
             game_video: None,
+            video_generation: 0,
             snapshot_target: None,
             video_probe: None,
             sound_bankswitch,
@@ -407,18 +427,26 @@ impl MachineState {
         &self.pixels
     }
 
-    /// Install (or replace) the game video. `None` clears it.
+    /// Install (or replace) the game video and return its registration token.
     pub fn install_game_video(
         &mut self,
         video: VideoConfig,
         enhancements: Option<Box<dyn SpriteEnhancements>>,
-    ) {
+    ) -> u64 {
         let mut game = GameVideo::new(&video, enhancements);
         game.reset(&self.graphics_assets);
         self.game_video = Some(game);
+        self.snapshot_target = None;
+        self.video_probe = None;
+        self.video_generation = self.video_generation.wrapping_add(1).max(1);
+        self.video_generation
     }
 
-    pub fn clear_game_video(&mut self) {
+    /// Clear the installed game video if `token` matches the active registration (or `0` to force).
+    pub fn clear_game_video(&mut self, token: u64) {
+        if token != 0 && self.video_generation != token {
+            return;
+        }
         self.game_video = None;
         self.snapshot_target = None;
         self.video_probe = None;
@@ -460,12 +488,28 @@ impl MachineState {
         writes: &[SpriteGroupWrite],
         resets: &[SpriteGroupReset],
         full_detail: bool,
-    ) {
+    ) -> u64 {
         let mut tracker = SpriteGroupTracker::new(SpriteGroupTable { writes, resets });
         if full_detail {
             tracker.enable_commandw_full_detail();
         }
         self.sprites = Some(tracker);
+        self.sprites_generation = self.sprites_generation.wrapping_add(1).max(1);
+        self.sprites_generation
+    }
+
+    /// Detach the installed sprite tracker if `token` matches the active registration (or `0`).
+    pub fn clear_sprite_tracker(&mut self, token: u64) {
+        if token != 0 && self.sprites_generation != token {
+            return;
+        }
+        self.sprites = None;
+    }
+
+    pub fn enable_sprite_commandw_full_detail(&mut self) {
+        if let Some(tracker) = self.sprites.as_mut() {
+            tracker.enable_commandw_full_detail();
+        }
     }
 
     pub fn sprite_groups_active(&self) -> bool {
@@ -511,7 +555,7 @@ impl MachineState {
             sprites.reset();
         }
         self.native_pixels();
-        self.cpu = F3Cpu::default();
+        *self.cpu = F3Cpu::default();
         self.bind_cpu_windows();
         self.eeprom.reset();
         self.frame = 0;
@@ -791,7 +835,12 @@ impl MachineState {
             if self.game_video.is_some() {
                 self.render_game_frame();
             } else if let Some(scanout) = self.inspect_scanout.as_mut() {
-                scanout.call(&mut self.pixels);
+                scanout.call(
+                    &self.palette[..],
+                    &self.graphics[..],
+                    &self.control[..],
+                    &mut self.pixels,
+                );
             }
             self.pending_irqs |= 1 << 2;
             self.irq3_at = self.next_vblank.wrapping_add(IRQ3_DELAY);
@@ -971,16 +1020,6 @@ impl MachineState {
         0
     }
 
-    pub fn run_frame(&mut self) -> Result<bool, String> {
-        let target = self.frame.wrapping_add(1);
-        let mut running = self.cpu.halted == 0;
-        while self.frame < target && running && self.last_error.is_none() {
-            running = self.dispatch() != 0;
-        }
-        self.audio_finish_frame();
-        self.last_error.take().map_or(Ok(running), Err)
-    }
-
     pub fn validate_main_rom(&mut self, size: usize, crc: u32) -> bool {
         let actual = crc32(&self.roms.main);
         if self.roms.main.len() != size || actual != crc {
@@ -1094,12 +1133,12 @@ impl MachineState {
         true
     }
 
-    pub fn dispatch(&mut self) -> i32 {
+    pub(crate) fn prepare_dispatch(&mut self) -> DispatchStep {
         if self.cpu.halted != 0 {
-            return 0;
+            return DispatchStep::Done(0);
         }
         if self.boundary() != 0 {
-            return i32::from(self.cpu.halted == 0);
+            return DispatchStep::Done(i32::from(self.cpu.halted == 0));
         }
         // Trace must execute instruction by instruction; never defer T0/T1 in a block.
         if (self.cpu.sr & 0xc000) == 0 && self.cpu.pc < ROM_END && !self.blocks.is_empty() {
@@ -1122,7 +1161,7 @@ impl MachineState {
                     }
                 }
                 if let Some(index) = entry {
-                    return self.execute_block(index);
+                    return self.prepare_block(index);
                 }
             }
         }
@@ -1140,21 +1179,21 @@ impl MachineState {
             }
             if let Some(index) = matched {
                 if (self.cpu.sr & 0xc000) != 0 || self.blocks.is_empty() {
-                    return self.fallback();
+                    return DispatchStep::Done(self.fallback());
                 }
                 let entry = self.blocks.partition_point(|block| block.address < pc);
                 if entry == self.blocks.len() || self.blocks[entry].address != pc {
-                    return self.fallback();
+                    return DispatchStep::Done(self.fallback());
                 }
                 // RAM remains writable. Recheck the whole payload after every scheduling boundary
                 // and before executing another RAM instruction.
                 let destination = self.ram_code[index].destination;
                 for (offset, expected) in self.ram_code[index].bytes.iter().enumerate() {
                     if self.read8(destination.wrapping_add(offset as u32)) != *expected {
-                        return self.fallback();
+                        return DispatchStep::Done(self.fallback());
                     }
                 }
-                return self.execute_block(entry);
+                return self.prepare_block(entry);
             }
         }
         #[cfg(feature = "profile_slim")]
@@ -1167,16 +1206,20 @@ impl MachineState {
                 .iter()
                 .any(|range| physical_pc >= range.start && physical_pc < range.end);
             if !excluded {
-                crate::ffi::profile_cold_abort(0, crc32(&self.roms.main), self.cpu.pc);
+                let message =
+                    crate::ffi::profile_cold_record(0, crc32(&self.roms.main), self.cpu.pc);
+                self.last_error = Some(message);
+                self.cpu.halted = 1;
+                return DispatchStep::Done(0);
             }
         }
-        self.fallback()
+        DispatchStep::Done(self.fallback())
     }
 
-    fn execute_block(&mut self, index: usize) -> i32 {
+    fn prepare_block(&mut self, index: usize) -> DispatchStep {
         self.native_blocks = self.native_blocks.wrapping_add(1);
         let execute = self.blocks[index].execute.expect("validated block entry");
-        crate::cpu_abi::execute_block(self, execute)
+        DispatchStep::Execute(execute)
     }
 
     pub fn load_eeprom(&mut self, path: &Path) -> Result<(), String> {
@@ -1336,23 +1379,57 @@ impl MachineState {
                 src.len()
             ));
         }
-        if let Some(sprites) = self.sprites.as_mut() {
-            sprites.reset();
-        }
-        let mut reader = StateReader::new(src);
 
-        // 1. Native CPU
+        // Validate every section before mutating any state or resetting derived trackers.
+        let mut reader = StateReader::new(src);
         let mut cpu_bytes = [0u8; CANONICAL_F3CPU_BYTES];
         cpu_bytes.copy_from_slice(reader.read_bytes(CANONICAL_F3CPU_BYTES)?);
         let cpu_state = CanonicalF3Cpu::decode(&cpu_bytes);
         validate_canonical_cpu(&cpu_state)?;
-        cpu_state.apply_to(&mut self.cpu);
-        self.bind_cpu_windows();
 
-        // 2. Machine clocks, scheduler, inputs & coins
         let mut clock_bytes = [0u8; CANONICAL_MACHINE_CLOCKS_BYTES];
         clock_bytes.copy_from_slice(reader.read_bytes(CANONICAL_MACHINE_CLOCKS_BYTES)?);
         let clocks = CanonicalMachineClocks::decode(&clock_bytes);
+
+        let ram_bytes = reader.read_bytes(RAM_SIZE)?;
+        let palette_bytes = reader.read_bytes(PALETTE_RAM_SIZE)?;
+        let graphics_bytes = reader.read_bytes(GRAPHICS_RAM_SIZE)?;
+        let control_bytes = reader.read_bytes(CONTROL_REGISTERS)?;
+        let shared_bytes = reader.read_bytes(SHARED_RAM_SIZE)?;
+        let pixel_bytes = reader.read_bytes(size_of::<u32>() * self.pixels.len())?;
+
+        let mut eeprom_bytes = [0u8; STATE_BYTES];
+        eeprom_bytes.copy_from_slice(reader.read_bytes(STATE_BYTES)?);
+        if CanonicalEeprom::parse(&eeprom_bytes).is_err() {
+            return Err("Invalid EEPROM snapshot".to_owned());
+        }
+
+        let mut audio_bytes = [0u8; F3RT_AUDIO_STATE_SIZE as usize];
+        audio_bytes.copy_from_slice(reader.read_bytes(F3RT_AUDIO_STATE_SIZE as usize)?);
+        if AudioSnapshot::parse(&audio_bytes).is_err() {
+            return Err("Invalid audio snapshot".to_owned());
+        }
+
+        let video_bytes = if let Some(video) = self.game_video.as_ref() {
+            let remaining = reader.current();
+            video.validate_state(remaining)?;
+            reader.skip(remaining.len())?;
+            Some(remaining)
+        } else {
+            None
+        };
+
+        if reader.remaining() != 0 {
+            return Err("Machine::load_state remaining unread bytes".to_owned());
+        }
+
+        // All sections validated; commit atomically.
+        if let Some(sprites) = self.sprites.as_mut() {
+            sprites.reset();
+        }
+        cpu_state.apply_to(&mut self.cpu);
+        self.bind_cpu_windows();
+
         self.time = clocks.time;
         self.next_vblank = clocks.next_vblank;
         self.irq3_at = clocks.irq3_at;
@@ -1368,58 +1445,37 @@ impl MachineState {
         self.coin_locked = clocks.coin_locked.map(|locked| locked != 0);
         self.coin_word = clocks.coin_word;
 
-        // 3. RAM regions
-        self.ram.0.copy_from_slice(reader.read_bytes(RAM_SIZE)?);
+        self.ram.0.copy_from_slice(ram_bytes);
         #[cfg(feature = "trace_stacked_sr")]
         self.stacked_sr_low_bytes.clear();
-        self.palette
-            .copy_from_slice(reader.read_bytes(PALETTE_RAM_SIZE)?);
-        self.graphics
-            .copy_from_slice(reader.read_bytes(GRAPHICS_RAM_SIZE)?);
-        self.control
-            .copy_from_slice(reader.read_bytes(CONTROL_REGISTERS)?);
-        self.shared
-            .copy_from_slice(reader.read_bytes(SHARED_RAM_SIZE)?);
-        {
-            let bytes = reader.read_bytes(size_of::<u32>() * self.pixels.len())?;
-            for (index, pixel) in self.pixels.iter_mut().enumerate() {
-                let offset = index * 4;
-                *pixel = u32::from_le_bytes([
-                    bytes[offset],
-                    bytes[offset + 1],
-                    bytes[offset + 2],
-                    bytes[offset + 3],
-                ]);
-            }
+        self.palette.copy_from_slice(palette_bytes);
+        self.graphics.copy_from_slice(graphics_bytes);
+        self.control.copy_from_slice(control_bytes);
+        self.shared.copy_from_slice(shared_bytes);
+        for (index, pixel) in self.pixels.iter_mut().enumerate() {
+            let offset = index * 4;
+            *pixel = u32::from_le_bytes([
+                pixel_bytes[offset],
+                pixel_bytes[offset + 1],
+                pixel_bytes[offset + 2],
+                pixel_bytes[offset + 3],
+            ]);
         }
 
-        // 4. EEPROM
-        let mut eeprom_bytes = [0u8; STATE_BYTES];
-        eeprom_bytes.copy_from_slice(reader.read_bytes(STATE_BYTES)?);
-        if self.eeprom.load_state(&eeprom_bytes).is_err() {
-            return Err("Invalid EEPROM snapshot".to_owned());
-        }
-
-        // 5. Audio
-        let mut audio_bytes = [0u8; F3RT_AUDIO_STATE_SIZE as usize];
-        audio_bytes.copy_from_slice(reader.read_bytes(F3RT_AUDIO_STATE_SIZE as usize)?);
-        if self.audio.load_state(&audio_bytes).is_err() {
-            return Err("Invalid audio snapshot".to_owned());
-        }
+        self.eeprom
+            .load_state(&eeprom_bytes)
+            .map_err(|_| "Invalid EEPROM snapshot".to_owned())?;
+        self.audio
+            .load_state(&audio_bytes)
+            .map_err(|_| "Invalid audio snapshot".to_owned())?;
 
         let target = self
             .snapshot_target
             .as_mut()
             .and_then(SnapshotSlot::get_mut);
-        if let Some(video) = self.game_video.as_mut() {
-            let remaining = reader.current();
+        if let (Some(video), Some(bytes)) = (self.game_video.as_mut(), video_bytes) {
             video.set_native_pixels(&self.pixels);
-            video.load_state(remaining, target)?;
-            reader.skip(remaining.len())?;
-        }
-
-        if reader.remaining() != 0 {
-            return Err("Machine::load_state remaining unread bytes".to_owned());
+            video.load_state(bytes, target)?;
         }
         Ok(())
     }

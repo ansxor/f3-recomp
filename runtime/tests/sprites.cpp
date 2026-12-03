@@ -68,27 +68,27 @@ constexpr f3rt::SpriteGroupTable FLICKER_GROUPS{FLICKER_GROUP_WRITES, {}};
 std::unique_ptr<f3rt::Machine> synth_machine() {
     auto m = std::make_unique<f3rt::Machine>(fixture());
     m->write16(SYNTH_DATA, 0x1234);
-    m->cpu.sr = 0x2700;
-    m->cpu.a[3] = SYNTH_DATA;
+    m->cpu().sr = 0x2700;
+    m->cpu().a[3] = SYNTH_DATA;
     return m;
 }
 
 std::unique_ptr<f3rt::Machine> group_machine() {
     auto m = std::make_unique<f3rt::Machine>(fixture());
     m->sprites = std::make_unique<f3rt::SpriteSystem>(*m, SYNTH_GROUP_TABLE);
-    m->cpu.sr = 0x2700;
-    m->cpu.a[3] = OBJ_A;
-    m->cpu.a[4] = OBJ_B;
+    m->cpu().sr = 0x2700;
+    m->cpu().a[3] = OBJ_A;
+    m->cpu().a[4] = OBJ_B;
     return m;
 }
 
 void poke16(f3rt::Machine &m, uint32_t address, uint16_t value, uint32_t pc) {
-    m.cpu.pc = pc;
+    m.cpu().pc = pc;
     m.write16(address, value);
 }
 
 void poke32(f3rt::Machine &m, uint32_t address, uint32_t value, uint32_t pc) {
-    m.cpu.pc = pc;
+    m.cpu().pc = pc;
     m.write32(address, value);
 }
 
@@ -128,7 +128,7 @@ std::vector<f3rt::DecodedSpriteEntry> decode(const f3rt::Machine &m,
                                               f3rt::SpriteRamState &state) {
     std::array<f3rt::DecodedSpriteEntry, 64> out;
     const size_t n =
-        f3rt::decode_sprite_list(m.graphics.data(), int(f3rt::geometry::FIRST_LINE),
+        f3rt::decode_sprite_list(m.graphics().data(), int(f3rt::geometry::FIRST_LINE),
                                  int(f3rt::geometry::HEIGHT), out, state, false, &presentation);
     return {out.begin(), out.begin() + std::ptrdiff_t(n)};
 }
@@ -151,7 +151,7 @@ void present(rust_video::RenderEnhancements &stages, f3rt::Machine &m,
     m.write16(f3rt::game_config::game_frame_counter, game_frame);
     auto latched = rust_sprites(sprites);
     stages.present(rust::Slice<const rust_video::SceneSprite>(latched.data(), latched.size()),
-                   tracker.rust_handle(), {m.ram.data(), m.ram.size()},
+                   tracker.rust_handle(), {m.ram().data(), m.ram().size()},
                    {m.main_rom().data(), m.main_rom().size()}, flipped, out);
 }
 } // namespace
@@ -322,32 +322,32 @@ TEST(SpriteSystem, BlockMembersInheritTheHeadGroup) {
 TEST(SpriteSystem, PeriodicResetsDoNotRebirthTheGroup) {
     auto m = group_machine();
     poke16(*m, OBJ_A + 2, 0x00f0, GRP_PC_TILE);
-    m->frame = 1;
+    m->set_frame(1);
     poke16(*m, OBJ_A, 0x0100, GRP_PC_RESET);
     write_head(*m, SLOT, 0x0020, 0x0030);
     const uint64_t key = m->sprites->presentation().groups[SLOT].key;
     ASSERT_NE(key, 0u);
 
-    m->frame = 2;
+    m->set_frame(2);
     poke16(*m, OBJ_A, 0x0101, GRP_PC_RESET);
     write_head(*m, SLOT, 0x0020, 0x0030);
     EXPECT_EQ(m->sprites->presentation().groups[SLOT].key, key)
         << "A reset repeated on consecutive frames keeps the key";
 
-    m->frame = 3;
+    m->set_frame(3);
     poke16(*m, OBJ_A, 0x0102, GRP_PC_TILE);
     write_head(*m, SLOT, 0x0020, 0x0030);
     EXPECT_EQ(m->sprites->presentation().groups[SLOT].key, key);
 
-    m->frame = 4;
+    m->set_frame(4);
     poke16(*m, OBJ_A, 0x0103, GRP_PC_RESET);
     write_head(*m, SLOT, 0x0020, 0x0030);
     EXPECT_NE(m->sprites->presentation().groups[SLOT].key, key)
         << "A reset after a gap starts a new generation";
 
-    m->frame = 5;
+    m->set_frame(5);
     poke16(*m, OBJ_A, 0x0104, GRP_PC_TILE);
-    m->frame = 6;
+    m->set_frame(6);
     poke16(*m, OBJ_A, 0x0105, GRP_PC_RESET);
     write_head(*m, SLOT, 0x0020, 0x0030);
     const auto new_key = m->sprites->presentation().groups[SLOT].key;
@@ -355,6 +355,27 @@ TEST(SpriteSystem, PeriodicResetsDoNotRebirthTheGroup) {
     write_head(*m, SLOT, 0x0020, 0x0030);
     EXPECT_EQ(m->sprites->presentation().groups[SLOT].key, new_key)
         << "Two reset writers in one frame bump once";
+}
+
+TEST(SpriteSystem, ReplacingAndResettingSpriteSystemMaintainsRegistration) {
+    auto m = group_machine();
+    poke16(*m, OBJ_A, 0x0100, GRP_PC_TILE);
+    poke16(*m, OBJ_A + 2, 0x00f0, GRP_PC_TILE);
+    write_head(*m, SLOT, 0x0020, 0x0030);
+    ASSERT_NE(m->sprites->presentation().groups[SLOT].key, 0u);
+
+    // Replace in place: new SpriteSystem registers before old SpriteSystem's destructor runs.
+    m->sprites = std::make_unique<f3rt::SpriteSystem>(*m, SYNTH_GROUP_TABLE);
+    EXPECT_EQ(m->sprites->presentation().groups[SLOT].key, 0u);
+    poke16(*m, OBJ_A, 0x0120, GRP_PC_TILE);
+    poke16(*m, OBJ_A + 2, 0x00d0, GRP_PC_TILE);
+    write_head(*m, SLOT, 0x0020, 0x0030);
+    EXPECT_NE(m->sprites->presentation().groups[SLOT].key, 0u)
+        << "Old SpriteSystem destructor must not clear the newly installed Rust tracker";
+
+    m->sprites.reset();
+    EXPECT_FALSE(m->inner().sprite_groups_active())
+        << "Destroying the active SpriteSystem must detach the Rust tracker";
 }
 
 TEST(SpriteSystem, DecoderDoesNotLeakBlockGroupAcrossAnUnresolvedHead) {
@@ -402,7 +423,7 @@ TEST(SpriteSystem, RomMotionGroupPairing) {
              verified = 0, cross_paired = 0, max_error = 0, key_changed = 0, key_change_moved = 0,
              rejected_group = 0, runs = 0;
     for (uint64_t f = 0; f < frames; ++f) {
-        if (!m->run_frame() || m->cpu.halted) break;
+        if (!m->run_frame() || m->cpu().halted) break;
         std::array<int16_t, 8192> audio;
         while (m->audio_render(audio.data(), audio.size() / 2) != 0) {
         }

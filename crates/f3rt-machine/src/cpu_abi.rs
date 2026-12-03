@@ -15,7 +15,7 @@ use std::mem::offset_of;
 use std::ptr;
 use std::slice;
 
-use crate::machine::{ExcludedRange, MachineState, RamCode};
+use crate::machine::{DispatchStep, ExcludedRange, MachineState, RamCode};
 use crate::memory_map::{RAM_BASE, RAM_END, RAM_MIRROR_MASK};
 
 /// Condition code operations for lazy evaluation.
@@ -345,39 +345,93 @@ pub unsafe fn set_sr_c(cpu: *mut F3Cpu, sr: u16) {
 
 /// Point the generated code's direct memory windows at `machine` and attach it to the CPU.
 pub fn bind_cpu_windows(machine: &mut MachineState) {
-    if cfg!(feature = "trace_stacked_sr") {
+    let runtime = (machine as *mut MachineState).cast();
+    let ram_ptr = if cfg!(feature = "trace_stacked_sr") {
         // Route generated RAM writes through Machine so overwrites retire SR marks.
-        machine.cpu.ram = ptr::null_mut();
+        ptr::null_mut()
     } else {
-        machine.cpu.ram = machine.ram.as_mut_ptr();
+        machine.ram.as_mut_ptr()
+    };
+    let rom_ptr = machine.roms.main.as_ptr();
+    let rom_size = machine.roms.main.len() as u32;
+    let cpu = machine.cpu.as_ptr();
+    // SAFETY: `machine` is exclusively borrowed and `cpu` is its uniquely owned `F3Cpu`.
+    unsafe {
+        (*cpu).ram = ram_ptr;
+        (*cpu).rom = rom_ptr;
+        (*cpu).rom_size = rom_size;
+        (*cpu).ram_writer = ptr::null_mut();
+        (*cpu).runtime = runtime;
     }
-    machine.cpu.rom = machine.roms.main.as_ptr();
-    machine.cpu.rom_size = machine.roms.main.len() as u32;
-    machine.cpu.ram_writer = ptr::null_mut();
-    machine.cpu.runtime = (machine as *mut MachineState).cast();
 }
 
-/// The CPU pointer generated code and the C ABI see.
+/// The CPU pointer generated code and the C ABI see, preserving caller-configured windows
+/// (including `ram_writer` or deliberately disabled direct windows).
 pub fn cpu_ptr(machine: &mut MachineState) -> *mut F3Cpu {
-    bind_cpu_windows(machine);
     let address = machine as *mut MachineState;
-    // SAFETY: both pointers are derived from the same exclusive machine borrow.
+    let cpu = machine.cpu.as_ptr();
+    // SAFETY: `cpu` is uniquely owned by `machine`, which is exclusively borrowed here.
     unsafe {
-        let cpu = &raw mut (*address).cpu;
         (*cpu).runtime = address.cast();
-        cpu
+    }
+    cpu
+}
+
+/// Dispatch one block without holding an `&mut MachineState` borrow across the reentrant C call.
+///
+/// # Safety
+/// `machine` must point to a live, pinned, exclusively accessible `MachineState`.
+pub(crate) unsafe fn dispatch_raw(machine: *mut MachineState) -> i32 {
+    let step = {
+        // SAFETY: no other borrow of `machine` is live here; this borrow ends before `execute`.
+        let m = unsafe { &mut *machine };
+        m.prepare_dispatch()
+    };
+    match step {
+        DispatchStep::Done(result) => result,
+        DispatchStep::Execute(execute) => {
+            // SAFETY: `OwnedCpu` lives in its own heap allocation disjoint from `MachineState`,
+            // and no `&mut MachineState` is live while `execute` runs and makes reentrant C ABI
+            // callbacks through `(*cpu).runtime`.
+            unsafe {
+                let cpu = (*machine).cpu.as_ptr();
+                (*cpu).runtime = machine.cast();
+                execute(cpu);
+                i32::from((*cpu).halted == 0)
+            }
+        }
     }
 }
 
-/// Run one registered block and report whether the CPU is still running.
-pub(crate) fn execute_block(machine: &mut MachineState, execute: F3BlockFn) -> i32 {
-    let cpu = cpu_ptr(machine);
-    // SAFETY: registration requires a block callable on this CPU. Reentrant bus calls use the
-    // runtime pointer derived from the same exclusive borrow as `cpu`.
-    unsafe {
-        execute(cpu);
-        i32::from((*cpu).halted == 0)
+/// Run until the next frame boundary without holding `&mut MachineState` across reentrant C blocks.
+///
+/// # Safety
+/// `machine` must point to a live, pinned, exclusively accessible `MachineState`.
+pub(crate) unsafe fn run_frame_raw(machine: *mut MachineState) -> Result<bool, String> {
+    let (target, mut running) = {
+        // SAFETY: exclusive short borrow of `machine`.
+        let m = unsafe { &mut *machine };
+        (m.frame.wrapping_add(1), m.cpu.halted == 0)
+    };
+    loop {
+        let should_step = {
+            // SAFETY: exclusive short borrow of `machine`.
+            let m = unsafe { &*machine };
+            m.frame < target && running && m.last_error().is_none()
+        };
+        if !should_step {
+            break;
+        }
+        // SAFETY: no borrow of `machine` is live across `dispatch_raw`.
+        running = unsafe { dispatch_raw(machine) } != 0;
     }
+    // SAFETY: exclusive short borrow of `machine` after all C execution returned.
+    let m = unsafe { &mut *machine };
+    if let Some(error) = m.take_last_error() {
+        return Err(error);
+    }
+    m.audio_finish_frame();
+    Ok(running)
 }
 
 /// The `Machine` a CPU is bound to, or `None` for a null pointer / replay sandbox.
@@ -604,10 +658,15 @@ pub unsafe fn register_ram_code_c(
 /// # Safety
 /// `cpu` must satisfy the module's attached-CPU contract.
 pub unsafe fn dispatch_c(cpu: *mut F3Cpu) -> i32 {
-    let Some(machine) = (unsafe { machine_of(cpu) }) else {
+    if cpu.is_null() {
         return 0;
-    };
-    machine.dispatch()
+    }
+    // SAFETY: caller guarantees `cpu` is live and its `runtime` is null or its live machine.
+    let runtime = unsafe { (*cpu).runtime }.cast::<MachineState>();
+    if runtime.is_null() {
+        return 0;
+    }
+    unsafe { dispatch_raw(runtime) }
 }
 
 /// # Safety

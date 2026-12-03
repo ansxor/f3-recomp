@@ -38,7 +38,7 @@ FastBootResult run_fast_boot(Machine &machine, const GameBoot &boot,
     result.source = result.cache_loaded ? "cache" : "turbo";
     if (!result.cache_loaded) {
         std::array<int16_t, 8192> samples{};
-        const uint64_t executed_at_start = machine.frame;
+        const uint64_t executed_at_start = machine.frame();
         const auto start = std::chrono::steady_clock::now();
         while ((request.frame_budget == 0 || executed_at_start + result.frames < request.frame_budget) &&
                result.frames < boot.frame_limit) {
@@ -48,7 +48,7 @@ FastBootResult run_fast_boot(Machine &machine, const GameBoot &boot,
             }
             apply_local_inputs(machine, {});
             if (!machine.run_frame())
-                throw std::runtime_error("CPU halted at " + std::to_string(machine.cpu.pc));
+                throw std::runtime_error("CPU halted at " + std::to_string(machine.cpu().pc));
             ++result.frames;
             size_t count;
             while ((count = machine.audio_render(samples.data(), samples.size() / 2)) != 0)

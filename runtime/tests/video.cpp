@@ -769,9 +769,9 @@ TEST(GameVideo, LazyNativeFrameMatchesFdpOracle) {
             machine->sprites = f3rt::make_game_sprites(*machine);
         } else {
             oracle.emplace(machine->graphics_assets, machine->roms.video);
-            machine->inspect_scanout = [&](std::span<uint32_t> pixels) {
-                oracle->render_frame(machine->palette, machine->graphics, machine->control,
-                                     pixels);
+            machine->inspect_scanout = [&](const f3rt::ScanoutFrame &scanout) {
+                oracle->render_frame(scanout.palette, scanout.graphics, scanout.control,
+                                     scanout.pixels);
             };
         }
         f3rt::runner::SeededScheduleInputSource input(
@@ -946,7 +946,7 @@ TEST(OracleVerifier, RejectsEmptyLayerMask) {
     if (!machine) GTEST_SKIP() << "ROM-backed strict machine unavailable";
     f3rt::OracleVerifier oracle(machine->graphics_assets, machine->roms.video);
     oracle.step(*machine);
-    EXPECT_THROW(oracle.compare_layers(*machine, *machine->game_video, machine->frame, 0),
+    EXPECT_THROW(oracle.compare_layers(*machine, *machine->game_video, machine->frame(), 0),
                  std::runtime_error);
 }
 
@@ -964,9 +964,9 @@ TEST(OracleVerifier, ComparesLayersAndCompositeAgainstGameVideo) {
     ASSERT_FALSE(captured.fallback) << "Frame 900 must be a supported native scanout";
     ASSERT_EQ(oracle.oracle_pixels().size(), size_t(f3rt::geometry::NATIVE_PIXELS));
 
-    EXPECT_NO_THROW(oracle.compare_layers(*machine, *machine->game_video, machine->frame,
+    EXPECT_NO_THROW(oracle.compare_layers(*machine, *machine->game_video, machine->frame(),
                                           f3rt::ALL_LAYERS));
-    EXPECT_NO_THROW(oracle.compare_composite(captured, machine->graphics_assets, machine->frame));
+    EXPECT_NO_THROW(oracle.compare_composite(captured, machine->graphics_assets, machine->frame()));
     std::ostringstream report;
     oracle.report(report);
     EXPECT_NE(report.str().find("layer=composite"), std::string::npos) << report.str();
@@ -975,10 +975,10 @@ TEST(OracleVerifier, ComparesLayersAndCompositeAgainstGameVideo) {
     auto broken = std::make_unique<f3rt::SceneSnapshot>(captured);
     broken->colors.fill(0x00123456);
     try {
-        oracle.compare_composite(*broken, machine->graphics_assets, machine->frame);
+        oracle.compare_composite(*broken, machine->graphics_assets, machine->frame());
         ADD_FAILURE() << "a recolored snapshot must not match the oracle";
     } catch (const std::runtime_error &error) {
-        EXPECT_NE(std::string(error.what()).find(std::to_string(machine->frame)), std::string::npos)
+        EXPECT_NE(std::string(error.what()).find(std::to_string(machine->frame())), std::string::npos)
             << error.what();
     }
 
@@ -986,5 +986,141 @@ TEST(OracleVerifier, ComparesLayersAndCompositeAgainstGameVideo) {
     std::ostringstream cleared;
     oracle.report(cleared);
     EXPECT_TRUE(cleared.str().empty()) << cleared.str();
+}
+
+namespace {
+std::unique_ptr<f3rt::Machine> synthetic_game_video_machine() {
+    auto roms = f3test::fixture();
+    roms.video = f3rt::game_config::video;
+    auto m = std::make_unique<f3rt::Machine>(std::move(roms));
+    m->game_video = std::make_unique<f3rt::GameVideo>(*m);
+    return m;
+}
+
+void advance_to_vblank(f3rt::Machine &machine) {
+    const uint64_t start = machine.frame();
+    for (unsigned step = 0; step < 8 && machine.frame() == start; ++step) {
+        machine.idle();
+        machine.boundary();
+    }
+    ASSERT_GT(machine.frame(), start) << "Expected idle boundary to reach next vblank";
+}
+} // namespace
+
+TEST(GameVideo, ProbeReceivesStageSequenceAndPropagatesExceptions) {
+    auto machine = synthetic_game_video_machine();
+    struct RecordingProbe : f3rt::VideoProbe {
+        std::vector<f3rt::VideoStage> stages;
+        void enter(f3rt::VideoStage stage) override { stages.push_back(stage); }
+    } probe;
+
+    machine->game_video->set_probe(&probe);
+    advance_to_vblank(*machine);
+    EXPECT_EQ(probe.stages,
+              (std::vector<f3rt::VideoStage>{f3rt::VideoStage::Decode, f3rt::VideoStage::Scene,
+                                             f3rt::VideoStage::Capture, f3rt::VideoStage::Latch,
+                                             f3rt::VideoStage::Idle}));
+
+    probe.stages.clear();
+    machine->game_video->set_probe(nullptr);
+    advance_to_vblank(*machine);
+    EXPECT_TRUE(probe.stages.empty());
+
+    struct ThrowingProbe : f3rt::VideoProbe {
+        void enter(f3rt::VideoStage stage) override {
+            if (stage == f3rt::VideoStage::Scene) throw std::runtime_error("probe boom");
+        }
+    } throwing_probe;
+
+    machine->game_video->set_probe(&throwing_probe);
+    try {
+        machine->game_video->render_frame();
+        ADD_FAILURE() << "Expected exception from VideoProbe";
+    } catch (const std::runtime_error &error) {
+        EXPECT_STREQ(error.what(), "probe boom");
+    }
+    // Step past any pending IRQ3 first, then reach the next vblank where render_frame fires.
+    machine->idle();
+    try {
+        for (unsigned step = 0; step < 4; ++step) {
+            machine->idle();
+            machine->boundary();
+        }
+        ADD_FAILURE() << "Expected exception from VideoProbe via boundary()";
+    } catch (const std::runtime_error &error) {
+        EXPECT_STREQ(error.what(), "probe boom");
+    }
+    machine->game_video->set_probe(nullptr);
+}
+
+TEST(GameVideo, SnapshotTargetPreservesRustCaptureAcrossDirectInnerCopyAndDestroy) {
+    auto machine = synthetic_game_video_machine();
+    // Default line RAM is 15-bit palette mode: 0xf008 unpacks to pure red (0xfff80000).
+    auto palette = machine->palette();
+    palette[0] = 0x00;
+    palette[1] = 0x00;
+    palette[2] = 0xf0;
+    palette[3] = 0x08;
+
+    f3rt::SceneSnapshot slot;
+    ASSERT_TRUE(slot.fallback);
+    machine->game_video->set_snapshot_target(&slot);
+    advance_to_vblank(*machine);
+
+    // GPU presentation path: inspect `inner()` and `compose()` WITHOUT calling `scene_snapshot()`.
+    (void)slot.inner();
+    std::vector<uint32_t> composed(f3rt::geometry::NATIVE_PIXELS, 0);
+    slot.compose(composed, f3rt::geometry::NATIVE_WIDTH, f3rt::PixelFormat::Argb8888, 0,
+                 machine->graphics_assets);
+    EXPECT_EQ(composed[0], 0xff7c0000u)
+        << "Direct inner()/compose() access must preserve Rust capture instead of flushing stale mirror";
+    EXPECT_FALSE(slot.fallback_frame())
+        << "fallback_frame() must refresh from Rust when Rust is authoritative";
+
+    // Copy-assigning an active registered slot must keep the registered Rust Box address stable.
+    f3rt::SceneSnapshot other;
+    other.capture_fallback();
+    slot = other;
+    // 0x0f04 unpacks to pure green (0xff007c00 with zeroed blend) in 15-bit mode.
+    palette[2] = 0x0f;
+    palette[3] = 0x04;
+    advance_to_vblank(*machine);
+    (void)slot.inner();
+    slot.compose(composed, f3rt::geometry::NATIVE_WIDTH, f3rt::PixelFormat::Argb8888, 0,
+                 machine->graphics_assets);
+    EXPECT_EQ(composed[0], 0xff007c00u);
+    EXPECT_FALSE(slot.fallback_frame());
+
+    // Destroying an active external snapshot target must detach automatically (no dangling slot).
+    {
+        f3rt::SceneSnapshot transient;
+        machine->game_video->set_snapshot_target(&transient);
+        advance_to_vblank(*machine);
+    }
+    advance_to_vblank(*machine);
+    EXPECT_FALSE(machine->game_video->scene_snapshot().fallback_frame());
+}
+
+TEST(GameVideo, ReplacingGameVideoKeepsReplacementActiveAndClearsOldProbe) {
+    auto machine = synthetic_game_video_machine();
+    struct CountingProbe : f3rt::VideoProbe {
+        unsigned calls = 0;
+        void enter(f3rt::VideoStage) override { ++calls; }
+    } old_probe;
+    machine->game_video->set_probe(&old_probe);
+
+    // Construct new GameVideo before destroying old GameVideo (standard unique_ptr assignment).
+    machine->game_video = std::make_unique<f3rt::GameVideo>(*machine);
+    EXPECT_NE(machine->game_video_handle(), 0u);
+
+    auto palette = machine->palette();
+    palette[2] = 0x00;
+    palette[3] = 0xf2;
+    advance_to_vblank(*machine);
+    EXPECT_EQ(old_probe.calls, 0u) << "Replacing GameVideo must detach the previous probe";
+    EXPECT_FALSE(machine->game_video->scene_snapshot().fallback_frame());
+
+    machine->game_video.reset();
+    EXPECT_EQ(machine->game_video_handle(), 0u);
 }
 

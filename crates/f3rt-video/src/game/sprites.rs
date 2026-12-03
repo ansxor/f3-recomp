@@ -1089,6 +1089,33 @@ impl GameSprites {
         writer.write_u8(u8::from(self.reg_bank))
     }
 
+    pub fn validate_state(&self, reader: &mut StateReader<'_>) -> Result<(), String> {
+        for (len, label) in [
+            (self.staging.len(), "staging"),
+            (self.submitted.len(), "submitted"),
+            (self.current.len(), "current"),
+        ] {
+            let count = reader.read_u32()?;
+            if count as usize > MAX_HARDWARE_SPRITES {
+                return Err(format!("Snapshot {label} sprite count out of range"));
+            }
+            for _ in 0..len {
+                let _ = reader.read_canonical::<CanonicalSceneSprite>()?;
+            }
+        }
+        for _ in 0..7 {
+            let _ = reader.read_u8()?;
+        }
+        Ok(())
+    }
+
+    pub fn validate_trails(&self, reader: &mut StateReader<'_>) -> Result<(), String> {
+        for _ in 0..self.trail_seed.len() {
+            let _ = reader.read_u16()?;
+        }
+        Ok(())
+    }
+
     pub fn load_state(&mut self, reader: &mut StateReader<'_>) -> Result<(), String> {
         let count = reader.read_u32()?;
         if count as usize > MAX_HARDWARE_SPRITES {

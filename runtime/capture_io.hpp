@@ -64,13 +64,13 @@ inline std::string frame_name(uint64_t frame) {
     return name.str();
 }
 inline void dump_machine(const Machine &m, const std::filesystem::path &root) {
-    const auto dir = root / frame_name(m.frame);
+    const auto dir = root / frame_name(m.frame());
     std::filesystem::create_directories(dir);
-    write_bytes(dir / "palette.bin", m.palette);
-    write_bytes(dir / "graphics.bin", m.graphics);
-    write_bytes(dir / "control.bin", m.control);
-    write_bytes(dir / "mainram.bin", m.ram);
-    write_bytes(dir / "shared.bin", m.shared);
+    write_bytes(dir / "palette.bin", m.palette());
+    write_bytes(dir / "graphics.bin", m.graphics());
+    write_bytes(dir / "control.bin", m.control());
+    write_bytes(dir / "mainram.bin", m.ram());
+    write_bytes(dir / "shared.bin", m.shared());
     write_argb(dir / "rendered.argb", m.native_pixels());
     write_bmp(dir / "rendered.bmp", m.native_pixels());
     const std::span<const uint32_t> writers = m.sprite_writers();
@@ -86,12 +86,13 @@ inline void dump_machine(const Machine &m, const std::filesystem::path &root) {
     if (!stacked_sr) throw std::runtime_error("Stacked SR offsets write failed");
 #endif
     std::ofstream state(dir / "cpu.json");
-    f3_cc_flush(const_cast<f3_cpu *>(&m.cpu));
-    state << "{\"frame\":" << m.frame << ",\"steps\":" << m.cpu.steps << ",\"pc\":" << m.cpu.pc
-          << ",\"sr\":" << m.cpu.sr << ",\"d\":[";
-    for (int i = 0; i < 8; ++i) state << (i ? "," : "") << m.cpu.d[i];
+    auto &cpu = const_cast<f3_cpu &>(m.cpu());
+    f3_cc_flush(&cpu);
+    state << "{\"frame\":" << m.frame() << ",\"steps\":" << cpu.steps << ",\"pc\":" << cpu.pc
+          << ",\"sr\":" << cpu.sr << ",\"d\":[";
+    for (int i = 0; i < 8; ++i) state << (i ? "," : "") << cpu.d[i];
     state << "],\"a\":[";
-    for (int i = 0; i < 8; ++i) state << (i ? "," : "") << m.cpu.a[i];
+    for (int i = 0; i < 8; ++i) state << (i ? "," : "") << cpu.a[i];
     state << "]}\n";
     if (!state) throw std::runtime_error("CPU state write failed");
 }

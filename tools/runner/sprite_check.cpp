@@ -51,8 +51,8 @@ void apply_key(Machine &m, Key key, bool pressed) {
         m.set_input(0, 0x1000, pressed);
         break;
     case COIN:
-        if (pressed) m.system_inputs &= ~0x10u;
-        else m.system_inputs |= 0x10u;
+        if (pressed) m.set_system_inputs(uint8_t(m.system_inputs() & ~0x10u));
+        else m.set_system_inputs(uint8_t(m.system_inputs() | 0x10u));
         break;
     }
 }
@@ -90,9 +90,9 @@ bool run_one(Machine &m, uint64_t frame, const char *label, std::string &error) 
             std::string(label) + ": exception at frame " + std::to_string(frame) + ": " + e.what();
         return false;
     }
-    if (!ok || m.cpu.halted) {
+    if (!ok || m.cpu().halted) {
         std::ostringstream ss;
-        ss << label << ": CPU halted at frame " << frame << " pc=0x" << std::hex << m.cpu.pc;
+        ss << label << ": CPU halted at frame " << frame << " pc=0x" << std::hex << m.cpu().pc;
         error = ss.str();
         return false;
     }
@@ -107,7 +107,8 @@ struct FrameCoverage {
 FrameCoverage cover(const Machine &m, const SpritePresentation &presentation,
                     SpriteRamState &state, std::vector<SceneSprite> *sprites) {
     std::array<DecodedSpriteEntry, MAX_PRESENTED_SPRITES> decoded;
-    const size_t n = decode_sprite_list(m.graphics.data(), int(m.roms.video.visible_y),
+    const auto graphics = m.graphics();
+    const size_t n = decode_sprite_list(graphics.data(), int(m.roms.video.visible_y),
                                         int(m.roms.video.visible_height), decoded, state, false,
                                         &presentation);
     if (sprites) {
@@ -175,7 +176,7 @@ SpriteCheckResult run_sprite_check(const SpriteCheckArgs &args, std::ostream *ou
             if (!run_one(*off, frame, "groups off", error)) break;
             if ((frame + 1) % args.compare_every == 0 || frame + 1 == args.frames) {
                 off_checkpoints.push_back(
-                    {frame, off->cpu.steps, off->native_blocks, off->state_crc()});
+                    {frame, off->cpu().steps, off->native_blocks(), off->state_crc()});
             }
         }
     }
@@ -194,7 +195,7 @@ SpriteCheckResult run_sprite_check(const SpriteCheckArgs &args, std::ostream *ou
     const auto diverged = [&](uint64_t frame, const char *what, const OffCheckpoint &off) {
         std::ostringstream ss;
         ss << "groups on/off diverged at frame " << frame << " (" << what
-           << "): on steps=" << on->cpu.steps << " native_blocks=" << on->native_blocks
+           << "): on steps=" << on->cpu().steps << " native_blocks=" << on->native_blocks()
            << std::hex << " state_crc=0x" << on->state_crc() << "; off steps=" << std::dec
            << off.steps << " native_blocks=" << off.native_blocks << std::hex << " state_crc=0x"
            << off.state_crc;
@@ -219,7 +220,7 @@ SpriteCheckResult run_sprite_check(const SpriteCheckArgs &args, std::ostream *ou
                 render_enhancements->present(
                     rust::Slice<const rust_video::SceneSprite>(latched.data(), latched.size()),
                     on->sprites->tracker().rust_handle(),
-                    {on->ram.data(), on->ram.size()},
+                    {on->ram().data(), on->ram().size()},
                     {on->main_rom().data(), on->main_rom().size()}, presented_state.flipscreen,
                     presented);
                 presented_entries += presented.size();
@@ -239,11 +240,11 @@ SpriteCheckResult run_sprite_check(const SpriteCheckArgs &args, std::ostream *ou
             }
             const OffCheckpoint &off = off_checkpoints[checkpoint_index++];
             ++state_compares;
-            if (on->cpu.steps != off.steps) {
+            if (on->cpu().steps != off.steps) {
                 diverged(frame, "steps", off);
                 break;
             }
-            if (on->native_blocks != off.native_blocks) {
+            if (on->native_blocks() != off.native_blocks) {
                 diverged(frame, "native_blocks", off);
                 break;
             }
@@ -276,9 +277,9 @@ SpriteCheckResult run_sprite_check(const SpriteCheckArgs &args, std::ostream *ou
              << " presented_entries=" << presented_entries << '\n';
     }
     result.passed = !failed;
-    result.frames = on->frame;
-    result.steps = on->cpu.steps;
-    result.native_blocks = on->native_blocks;
+    result.frames = on->frame();
+    result.steps = on->cpu().steps;
+    result.native_blocks = on->native_blocks();
     result.state_compares = state_compares;
     result.groups = max_groups;
     result.group_frames = group_frames;
@@ -289,8 +290,8 @@ SpriteCheckResult run_sprite_check(const SpriteCheckArgs &args, std::ostream *ou
     result.state_crc = on->state_crc();
     result.error = error;
     if (out) {
-        *out << std::dec << "frames=" << on->frame << " steps=" << on->cpu.steps
-             << " native_blocks=" << on->native_blocks << " state_compares=" << state_compares
+        *out << std::dec << "frames=" << on->frame() << " steps=" << on->cpu().steps
+             << " native_blocks=" << on->native_blocks() << " state_compares=" << state_compares
              << " set=" << args.set << '\n'
              << (failed ? "FAIL" : "PASS") << '\n';
     }

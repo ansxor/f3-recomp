@@ -29,8 +29,11 @@ std::unique_ptr<Machine> create_strict_machine(const std::filesystem::path &rom_
     }
     auto machine = std::make_unique<Machine>(RomSet::load(rom_dir, set));
 #if defined(F3RT_GENERATED)
-    if (!f3_generated_register(&machine->cpu)) {
-        throw std::runtime_error("f3_generated_register failed to register recompiled blocks");
+    if (!f3_generated_register(machine->cpu_ptr())) {
+        const std::string detail = machine->take_last_error();
+        throw std::runtime_error(detail.empty()
+                                     ? "f3_generated_register failed to register recompiled blocks"
+                                     : detail);
     }
 #else
     throw std::runtime_error(
@@ -118,7 +121,7 @@ void publish_packet(Machine &m, const std::vector<uint8_t> &pkt) {
     uint16_t prod_d = RingBufferState::read_producer(m);
     size_t prod_byte = (prod_d / 2) & 0x3ff;
 
-    m.cpu.pc = 0xffffffff;
+    m.cpu().pc = 0xffffffff;
 
     for (size_t i = 0; i < pkt.size(); ++i) {
         uint32_t ring_addr = SHARED_BASE + ((prod_byte + i) & MAILBOX_RING_MASK);
@@ -163,15 +166,18 @@ MachineRunner::MachineRunner(RunnerConfig config) : config_(std::move(config)) {
     } else {
         auto &m = *machine_;
         oracle_ = std::make_unique<Video>(m.graphics_assets, m.roms.video);
-        m.inspect_scanout = [this](std::span<uint32_t> pixels) {
-            const auto &m = *machine_;
-            oracle_->render_frame(m.palette, m.graphics, m.control, pixels);
+        m.inspect_scanout = [this](const ScanoutFrame &scanout) {
+            oracle_->render_frame(scanout.palette, scanout.graphics, scanout.control,
+                                  scanout.pixels);
         };
     }
 
 #if defined(F3RT_GENERATED)
-    if (!f3_generated_register(&machine_->cpu)) {
-        throw std::runtime_error("f3_generated_register failed to register recompiled blocks");
+    if (!f3_generated_register(machine_->cpu_ptr())) {
+        const std::string detail = machine_->take_last_error();
+        throw std::runtime_error(detail.empty()
+                                     ? "f3_generated_register failed to register recompiled blocks"
+                                     : detail);
     }
 #else
     throw std::runtime_error(
@@ -199,22 +205,22 @@ void MachineRunner::drain_audio(bool record_to_wav) {
 
 bool MachineRunner::run_frames(uint64_t target_frames,
                                const std::function<bool(uint64_t frame)> &per_frame_cb) {
-    while (machine_->frame < target_frames) {
+    while (machine_->frame() < target_frames) {
         if (profile_) profile_->tick();
 
         if (config_.input_source) {
-            config_.input_source->apply(*machine_, machine_->frame);
+            config_.input_source->apply(*machine_, machine_->frame());
         }
 
         bool ok = machine_->run_frame();
         if (oracle_verifier_) oracle_verifier_->step(*machine_);
-        if (!ok || machine_->cpu.halted) {
+        if (!ok || machine_->cpu().halted) {
             return false;
         }
 
         drain_audio(config_.wav_window == "full");
 
-        if (per_frame_cb && !per_frame_cb(machine_->frame)) {
+        if (per_frame_cb && !per_frame_cb(machine_->frame())) {
             return false;
         }
     }

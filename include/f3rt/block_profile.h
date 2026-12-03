@@ -1,5 +1,6 @@
 #ifndef F3RT_BLOCK_PROFILE_H
 #define F3RT_BLOCK_PROFILE_H
+#include <stddef.h>
 #include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
@@ -9,6 +10,13 @@ extern uint64_t *f3_profile_sound_counts;
 extern int f3_profile_indirect_enabled;
 void f3_profile_indirect(uint32_t site, uint32_t target);
 enum { F3ProfileMain = 0, F3ProfileSound = 1 };
+#ifdef __cplusplus
+size_t f3_profile_cold_record(unsigned region, uint32_t rom_crc, uint32_t address, char *message,
+                              size_t capacity) noexcept;
+#else
+size_t f3_profile_cold_record(unsigned region, uint32_t rom_crc, uint32_t address, char *message,
+                              size_t capacity);
+#endif
 #ifdef __cplusplus
 [[noreturn]]
 #else
