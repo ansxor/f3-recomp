@@ -73,6 +73,18 @@ const EXCLUDED_START: u32 = 0x200;
 const EXCLUDED_END: u32 = 0x204;
 const EXCLUDED_ALIAS_BASE: u32 = 0xff000200;
 
+fn register_exclusions(m: &mut Machine, ranges: &[F3ExcludedRange]) -> bool {
+    let cpu = crate::cpu_abi::cpu_ptr(m);
+    // SAFETY: the ranges and their NUL-terminated metadata outlive the call.
+    unsafe { crate::cpu_abi::register_exclusions_c(cpu, ranges.as_ptr(), ranges.len()) != 0 }
+}
+
+fn register_ram_code(m: &mut Machine, ranges: &[F3RamCodeRange]) -> bool {
+    let cpu = crate::cpu_abi::cpu_ptr(m);
+    // SAFETY: each range's bytes stay readable for its length.
+    unsafe { crate::cpu_abi::register_ram_code_c(cpu, ranges.as_ptr(), ranges.len()) != 0 }
+}
+
 fn block(address: u32, execute: unsafe extern "C" fn(*mut crate::cpu_abi::F3Cpu)) -> F3Block {
     F3Block {
         address,
@@ -360,7 +372,7 @@ fn trap_frames() {
         m.write16(WORK_TRAP_CODE, (0x4e40 | trap) as u16);
         let vector_at = m.cpu.vbr + (32 + trap) * 4;
         m.write32(vector_at, WORK_TRAP_HANDLER);
-        let cpu = m.cpu_ptr();
+        let cpu = crate::cpu_abi::cpu_ptr(&mut m);
         // SAFETY: `cpu` is this machine's CPU and its runtime points back at the machine.
         unsafe { crate::cpu_abi::exception_c(cpu, 32 + trap, WORK_TRAP_CODE + 2) };
         assert_eq!(m.cpu.pc, WORK_TRAP_HANDLER, "TRAP #n enters its vector");
@@ -461,7 +473,9 @@ fn frame_runs_reentrant_native_block_and_propagates_fallback() {
     let blocks = [block(TEST_RESET_PC, idle_block)];
     // SAFETY: this block accepts the dispatcher's live CPU and retains no pointers.
     assert_eq!(
-        unsafe { crate::cpu_abi::register_blocks_c(m.cpu_ptr(), blocks.as_ptr(), 1) },
+        unsafe {
+            crate::cpu_abi::register_blocks_c(crate::cpu_abi::cpu_ptr(&mut m), blocks.as_ptr(), 1)
+        },
         1
     );
     assert_eq!(m.run_frame(), Ok(true));
@@ -487,7 +501,7 @@ fn exception_frames() {
     m.write32(vector_at, WORK_RTE_HANDLER);
     m.cpu.pc = TEST_RESET_PC;
     m.cpu.sr = 0x2700;
-    let cpu = m.cpu_ptr();
+    let cpu = crate::cpu_abi::cpu_ptr(&mut m);
     // SAFETY: `cpu` is this machine's CPU.
     unsafe { crate::cpu_abi::exception_c(cpu, 5, TEST_RESET_PC + 2) };
     assert_eq!(m.read16(m.cpu.a[7] + 6), 0x2014);
@@ -509,7 +523,7 @@ fn native_ram_dispatch_requires_matching_payload() {
     m.cpu.sr = 0x2700;
     assert!(m.register_blocks(&blocks));
     // SAFETY: the payload slice outlives the registration.
-    assert!(unsafe { m.register_ram_code(&ranges) });
+    assert!(register_ram_code(&mut m, &ranges));
     for (index, byte) in payload.iter().enumerate() {
         m.write8(destination + index as u32, *byte);
     }
@@ -563,7 +577,7 @@ fn native_dispatch_fallback_and_exclusions() {
         evidence: c"fixture-owned words".as_ptr(),
     }];
     // SAFETY: the reason/evidence literals are NUL-terminated and static.
-    assert!(unsafe { m.register_exclusions(&excluded) });
+    assert!(register_exclusions(&mut m, &excluded));
     let overlapping = [block(EXCLUDED_START, native)];
     assert!(
         !m.register_blocks(&overlapping),
@@ -596,7 +610,7 @@ fn native_dispatch_fallback_and_exclusions() {
     );
     assert_eq!(m.read16(EXCLUDED_START), 0);
     // SAFETY: empty ranges never dereference metadata.
-    assert!(unsafe { m.register_exclusions(&[]) });
+    assert!(register_exclusions(&mut m, &[]));
     assert!(m.excluded_code.is_empty());
 }
 
@@ -639,7 +653,7 @@ fn stacked_sr_trace_follows_mirror_writes() {
 #[test]
 fn f3_ram_window() {
     let mut m = make_machine();
-    let cpu = m.cpu_ptr();
+    let cpu = crate::cpu_abi::cpu_ptr(&mut m);
     // SAFETY: `cpu` is this machine's CPU.
     let inside = unsafe { crate::cpu_abi::ram_c(cpu, RAM_BASE + 0x10, 4) };
     assert!(!inside.is_null());
@@ -668,7 +682,7 @@ fn excluded_range_rejects_bad_metadata() {
         evidence: c"x".as_ptr(),
     }];
     // SAFETY: the null reason is checked before any dereference.
-    assert!(!unsafe { m.register_exclusions(&nulls) });
+    assert!(!register_exclusions(&mut m, &nulls));
     let empty = [F3ExcludedRange {
         start: 0x200,
         end: 0x204,
@@ -676,7 +690,7 @@ fn excluded_range_rejects_bad_metadata() {
         evidence: c"x".as_ptr(),
     }];
     // SAFETY: both literals are NUL-terminated.
-    assert!(!unsafe { m.register_exclusions(&empty) });
+    assert!(!register_exclusions(&mut m, &empty));
     let odd = [F3ExcludedRange {
         start: 0x201,
         end: 0x204,
@@ -684,7 +698,7 @@ fn excluded_range_rejects_bad_metadata() {
         evidence: c"e".as_ptr(),
     }];
     // SAFETY: both literals are NUL-terminated.
-    assert!(!unsafe { m.register_exclusions(&odd) });
+    assert!(!register_exclusions(&mut m, &odd));
 }
 
 #[test]
@@ -697,21 +711,21 @@ fn ram_code_validation() {
         bytes: payload.as_ptr(),
     }];
     // SAFETY: the payload lives for the call.
-    assert!(unsafe { m.register_ram_code(&ok) });
+    assert!(register_ram_code(&mut m, &ok));
     let odd = [F3RamCodeRange {
         destination: RAM_BASE,
         length: 3,
         bytes: payload.as_ptr(),
     }];
     // SAFETY: the payload lives for the call.
-    assert!(!unsafe { m.register_ram_code(&odd) });
+    assert!(!register_ram_code(&mut m, &odd));
     let outside = [F3RamCodeRange {
         destination: PALETTE_END,
         length: 4,
         bytes: payload.as_ptr(),
     }];
     // SAFETY: the payload lives for the call.
-    assert!(!unsafe { m.register_ram_code(&outside) });
+    assert!(!register_ram_code(&mut m, &outside));
     let unsorted = [
         F3RamCodeRange {
             destination: RAM_BASE + 8,
@@ -725,7 +739,7 @@ fn ram_code_validation() {
         },
     ];
     // SAFETY: the payload lives for the call.
-    assert!(!unsafe { m.register_ram_code(&unsorted) });
+    assert!(!register_ram_code(&mut m, &unsorted));
 }
 
 proptest::proptest! {

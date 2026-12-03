@@ -239,8 +239,8 @@ f3rt_audio_stats Machine::audio_performance_stats() const {
 void Machine::audio_finish_frame() { m_inner->audio_finish_frame(); }
 void Machine::audio_set_reset(bool asserted) { m_inner->audio_set_reset(asserted); }
 
-bool Machine::install_video(const VideoConfig &config, uintptr_t enhancements) {
-    return m_inner->install_video(rust_video_config(config), enhancements);
+void Machine::install_video(const VideoConfig &config, uintptr_t enhancements) {
+    m_inner->install_video(rust_video_config(config), enhancements);
 }
 
 void Machine::clear_video() { m_inner->clear_video(); }

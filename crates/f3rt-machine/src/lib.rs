@@ -3,6 +3,7 @@
 
 pub mod cpu_abi;
 pub mod crc32;
+pub mod ffi;
 pub mod machine;
 pub mod memory_map;
 pub mod state_io;

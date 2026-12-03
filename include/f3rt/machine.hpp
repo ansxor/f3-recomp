@@ -117,7 +117,7 @@ public:
     void audio_set_reset(bool asserted);
 
     // Host glue for the `GameVideo` façade; the Rust machine owns the video itself.
-    bool install_video(const VideoConfig &config, uintptr_t enhancements);
+    void install_video(const VideoConfig &config, uintptr_t enhancements);
     void clear_video();
     void reset_video();
     void render_frame_now();

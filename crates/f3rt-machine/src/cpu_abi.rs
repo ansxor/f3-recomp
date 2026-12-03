@@ -15,7 +15,7 @@ use std::mem::offset_of;
 use std::ptr;
 use std::slice;
 
-use crate::machine::MachineState;
+use crate::machine::{ExcludedRange, MachineState, RamCode};
 use crate::memory_map::{RAM_BASE, RAM_END, RAM_MIRROR_MASK};
 
 /// Condition code operations for lazy evaluation.
@@ -343,6 +343,43 @@ pub unsafe fn set_sr_c(cpu: *mut F3Cpu, sr: u16) {
     unsafe { f3_set_sr(&mut *cpu, sr) };
 }
 
+/// Point the generated code's direct memory windows at `machine` and attach it to the CPU.
+pub fn bind_cpu_windows(machine: &mut MachineState) {
+    if cfg!(feature = "trace_stacked_sr") {
+        // Route generated RAM writes through Machine so overwrites retire SR marks.
+        machine.cpu.ram = ptr::null_mut();
+    } else {
+        machine.cpu.ram = machine.ram.as_mut_ptr();
+    }
+    machine.cpu.rom = machine.roms.main.as_ptr();
+    machine.cpu.rom_size = machine.roms.main.len() as u32;
+    machine.cpu.ram_writer = ptr::null_mut();
+    machine.cpu.runtime = (machine as *mut MachineState).cast();
+}
+
+/// The CPU pointer generated code and the C ABI see.
+pub fn cpu_ptr(machine: &mut MachineState) -> *mut F3Cpu {
+    bind_cpu_windows(machine);
+    let address = machine as *mut MachineState;
+    // SAFETY: both pointers are derived from the same exclusive machine borrow.
+    unsafe {
+        let cpu = &raw mut (*address).cpu;
+        (*cpu).runtime = address.cast();
+        cpu
+    }
+}
+
+/// Run one registered block and report whether the CPU is still running.
+pub(crate) fn execute_block(machine: &mut MachineState, execute: F3BlockFn) -> i32 {
+    let cpu = cpu_ptr(machine);
+    // SAFETY: registration requires a block callable on this CPU. Reentrant bus calls use the
+    // runtime pointer derived from the same exclusive borrow as `cpu`.
+    unsafe {
+        execute(cpu);
+        i32::from((*cpu).halted == 0)
+    }
+}
+
 /// The `Machine` a CPU is bound to, or `None` for a null pointer / replay sandbox.
 ///
 /// # Safety
@@ -511,7 +548,24 @@ pub unsafe fn register_exclusions_c(
     } else {
         unsafe { slice::from_raw_parts(ranges, count) }
     };
-    i32::from(unsafe { machine.register_exclusions(ranges) })
+    let mut parsed = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        let (Some(reason), Some(evidence)) = (unsafe { c_string(range.reason) }, unsafe {
+            c_string(range.evidence)
+        }) else {
+            return 0;
+        };
+        if reason.is_empty() || evidence.is_empty() {
+            return 0;
+        }
+        parsed.push(ExcludedRange {
+            start: range.start,
+            end: range.end,
+            reason,
+            evidence,
+        });
+    }
+    i32::from(machine.set_exclusions(parsed))
 }
 
 /// # Safety
@@ -533,7 +587,18 @@ pub unsafe fn register_ram_code_c(
     } else {
         unsafe { slice::from_raw_parts(ranges, count) }
     };
-    i32::from(unsafe { machine.register_ram_code(ranges) })
+    let mut parsed = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        if range.bytes.is_null() || range.length == 0 {
+            return 0;
+        }
+        let bytes = unsafe { slice::from_raw_parts(range.bytes, range.length as usize) }.to_vec();
+        parsed.push(RamCode {
+            destination: range.destination,
+            bytes,
+        });
+    }
+    i32::from(machine.set_ram_code(parsed))
 }
 
 /// # Safety

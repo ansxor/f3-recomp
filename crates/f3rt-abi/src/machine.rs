@@ -6,9 +6,6 @@
 //!
 //! The exported functions mirror that header, which states the attached-CPU contract; the raw
 //! pointer arguments and the `unsafe` blocks below implement it.
-#![allow(clippy::missing_safety_doc)]
-
-use std::ffi::c_void;
 
 use f3rt_machine as rm;
 use f3rt_machine::cpu_abi::{self as ca, F3Block, F3Cpu, F3ExcludedRange, F3RamCodeRange};
@@ -17,8 +14,6 @@ use f3rt_sprites::groups as rg;
 use f3rt_sprites::presentation::{MachineRam, SpriteGroupSlot as RSlot};
 use f3rt_video::config::VideoConfig as RVideoConfig;
 
-// CXX generates Rust ABI shims with the existing C++ argument lists.
-#[allow(clippy::too_many_arguments)]
 #[cxx::bridge(namespace = "f3rt::rust_machine")]
 mod ffi {
     /// `f3rt::VideoConfig`.
@@ -170,7 +165,7 @@ mod ffi {
         fn sprite_summary(&self) -> String;
         fn sprite_report(&self) -> String;
 
-        fn install_video(&mut self, video: VideoConfig, enhancements: usize) -> bool;
+        fn install_video(&mut self, video: VideoConfig, enhancements: usize);
         fn clear_video(&mut self);
         fn reset_video(&mut self);
         fn render_frame_now(&mut self);
@@ -241,7 +236,7 @@ fn out_slot(value: RSlot) -> ffi::SpriteGroupSlot {
 
 impl Machine {
     fn cpu_addr(&mut self) -> usize {
-        state_mut(self).cpu_ptr() as usize
+        ca::cpu_ptr(state_mut(self)) as usize
     }
 
     fn ram_addr(&mut self) -> usize {
@@ -560,7 +555,7 @@ impl Machine {
         state(self).sprite_report()
     }
 
-    fn install_video(&mut self, video: ffi::VideoConfig, enhancements: usize) -> bool {
+    fn install_video(&mut self, video: ffi::VideoConfig, enhancements: usize) {
         let enhancements: Option<Box<dyn f3rt_video::game::SpriteEnhancements>> =
             if enhancements == 0 {
                 None
@@ -571,7 +566,6 @@ impl Machine {
                 Some(Box::new(boxed.into_inner()))
             };
         state_mut(self).install_game_video(video_config(&video), enhancements);
-        true
     }
 
     fn clear_video(&mut self) {
@@ -591,7 +585,7 @@ impl Machine {
     }
 
     fn set_snapshot_target(&mut self, target: usize) {
-        state_mut(self).snapshot_target = target as *mut _;
+        state_mut(self).snapshot_target = rm::ffi::SnapshotSlot::from_usize(target);
     }
 
     fn set_video_probe(&mut self, callback: usize, userdata: usize) {
@@ -599,12 +593,7 @@ impl Machine {
             None
         } else {
             // SAFETY: the C++ probe trampoline and its userdata outlive the installed video.
-            Some(rm::machine::VideoProbeCallback {
-                function: unsafe {
-                    std::mem::transmute::<usize, unsafe extern "C" fn(*mut c_void, u8)>(callback)
-                },
-                userdata: userdata as *mut c_void,
-            })
+            Some(unsafe { rm::ffi::ProbeHook::from_usize(callback, userdata) })
         };
     }
 
@@ -613,85 +602,105 @@ impl Machine {
             None
         } else {
             // SAFETY: the C++ trampoline and its userdata outlive the machine.
-            Some(rm::machine::ScanoutCallback {
-                function: unsafe {
-                    std::mem::transmute::<usize, unsafe extern "C" fn(*mut c_void, *mut u32, usize)>(
-                        callback,
-                    )
-                },
-                userdata: userdata as *mut c_void,
-            })
+            Some(unsafe { rm::ffi::ScanoutHook::from_usize(callback, userdata) })
         };
     }
 }
 
-// `f3_excluded_range`/`f3_ram_code_range` are CPU ABI structs; the registration entry points
-// below use the machine ABI's own copies unchanged.
+/// # Safety
+/// `cpu` must satisfy the attached-CPU contract in `include/f3rt/cpu_abi.h`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn f3_read8(cpu: *mut F3Cpu, address: u32) -> u8 {
     unsafe { ca::read8_c(cpu, address) }
 }
 
+/// # Safety
+/// `cpu` must satisfy the attached-CPU contract.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn f3_read16(cpu: *mut F3Cpu, address: u32) -> u16 {
     unsafe { ca::read16_c(cpu, address) }
 }
 
+/// # Safety
+/// `cpu` must satisfy the attached-CPU contract.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn f3_read32(cpu: *mut F3Cpu, address: u32) -> u32 {
     unsafe { ca::read32_c(cpu, address) }
 }
 
+/// # Safety
+/// `cpu` must satisfy the attached-CPU contract.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn f3_write8(cpu: *mut F3Cpu, address: u32, value: u8) {
     unsafe { ca::write8_c(cpu, address, value) }
 }
 
+/// # Safety
+/// `cpu` must satisfy the attached-CPU contract.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn f3_write16(cpu: *mut F3Cpu, address: u32, value: u16) {
     unsafe { ca::write16_c(cpu, address, value) }
 }
 
+/// # Safety
+/// `cpu` must satisfy the attached-CPU contract.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn f3_write32(cpu: *mut F3Cpu, address: u32, value: u32) {
     unsafe { ca::write32_c(cpu, address, value) }
 }
 
+/// # Safety
+/// `cpu` must satisfy the attached-CPU contract.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn f3_ram(cpu: *mut F3Cpu, address: u32, size: u32) -> *mut u8 {
     unsafe { ca::ram_c(cpu, address, size) }
 }
 
+/// # Safety
+/// `cpu` must satisfy the attached-CPU contract.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn f3_set_sr(cpu: *mut F3Cpu, sr: u16) {
     unsafe { ca::set_sr_c(cpu, sr) }
 }
 
+/// # Safety
+/// `cpu` must satisfy the attached-CPU contract.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn f3_exception(cpu: *mut F3Cpu, vector: u32, return_pc: u32) {
     unsafe { ca::exception_c(cpu, vector, return_pc) }
 }
 
+/// # Safety
+/// `cpu` must satisfy the attached-CPU contract.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn f3_reset_devices(cpu: *mut F3Cpu) {
     unsafe { ca::reset_devices_c(cpu) }
 }
 
+/// # Safety
+/// `cpu` must satisfy the attached-CPU contract.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn f3_idle(cpu: *mut F3Cpu) {
     unsafe { ca::idle_c(cpu) }
 }
 
+/// # Safety
+/// `cpu` must satisfy the attached-CPU contract.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn f3_boundary(cpu: *mut F3Cpu) -> i32 {
     unsafe { ca::boundary_c(cpu) }
 }
 
+/// # Safety
+/// `cpu` must satisfy the attached-CPU contract.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn f3_validate_main_rom(cpu: *mut F3Cpu, size: usize, crc: u32) -> i32 {
     unsafe { ca::validate_main_rom_c(cpu, size, crc) }
 }
 
+/// # Safety
+/// `cpu` must satisfy the attached-CPU contract; `blocks` must hold `count` entries whose
+/// functions accept this machine's live CPU and never unwind.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn f3_register_blocks(
     cpu: *mut F3Cpu,
@@ -701,6 +710,9 @@ pub unsafe extern "C" fn f3_register_blocks(
     unsafe { ca::register_blocks_c(cpu, blocks, count) }
 }
 
+/// # Safety
+/// `cpu` must satisfy the attached-CPU contract; `ranges` must hold `count` entries whose
+/// metadata and strings stay NUL-terminated for the CPU's lifetime.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn f3_register_exclusions(
     cpu: *mut F3Cpu,
@@ -710,6 +722,9 @@ pub unsafe extern "C" fn f3_register_exclusions(
     unsafe { ca::register_exclusions_c(cpu, ranges, count) }
 }
 
+/// # Safety
+/// `cpu` must satisfy the attached-CPU contract; `ranges` must hold `count` entries whose
+/// `bytes` stay readable for `length` bytes for the CPU's lifetime.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn f3_register_ram_code(
     cpu: *mut F3Cpu,
@@ -719,21 +734,29 @@ pub unsafe extern "C" fn f3_register_ram_code(
     unsafe { ca::register_ram_code_c(cpu, ranges, count) }
 }
 
+/// # Safety
+/// `cpu` must satisfy the attached-CPU contract.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn f3_dispatch(cpu: *mut F3Cpu) -> i32 {
     unsafe { ca::dispatch_c(cpu) }
 }
 
+/// # Safety
+/// `cpu` must satisfy the attached-CPU contract.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn f3_fallback(cpu: *mut F3Cpu) -> i32 {
     unsafe { ca::fallback_c(cpu) }
 }
 
+/// # Safety
+/// `cpu` must satisfy the attached-CPU contract.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn f3_unit_enter(cpu: *mut F3Cpu, unit: u32) {
     unsafe { ca::unit_enter_c(cpu, unit) }
 }
 
+/// # Safety
+/// `cpu` must satisfy the attached-CPU contract.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn f3_unit_exit(cpu: *mut F3Cpu, unit: u32) -> i32 {
     unsafe { ca::unit_exit_c(cpu, unit) }

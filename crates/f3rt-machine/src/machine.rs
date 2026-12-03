@@ -4,9 +4,7 @@
 //! IRQ3), never per CPU instruction: the main CPU is modelled as infinitely fast and runs until it
 //! waits for an interrupt.
 
-use std::ffi::c_void;
 use std::path::Path;
-use std::ptr;
 use std::sync::Arc;
 
 use f3rt_audio::abi::F3RT_AUDIO_STATE_SIZE;
@@ -23,14 +21,12 @@ use f3rt_video::GraphicsAssets;
 use f3rt_video::config::{NATIVE_WIDTH, VideoConfig};
 use f3rt_video::decode::SpritePresentation;
 use f3rt_video::game::enhancements::SpriteGroupsView;
-use f3rt_video::game::scene_snapshot::SceneSnapshot;
 use f3rt_video::game::video::FrameSpritePresentation;
 use f3rt_video::game::{GameVideo, SpriteEnhancements, VideoRam, VideoStage};
 
-use crate::cpu_abi::{
-    F3Block, F3Cpu, F3ExcludedRange, F3RamCodeRange, c_string, f3_cc_flush, f3_set_sr,
-};
+use crate::cpu_abi::{F3Block, F3Cpu, f3_cc_flush, f3_set_sr};
 use crate::crc32::crc32;
+use crate::ffi::{ProbeHook, ScanoutHook, SnapshotSlot};
 use crate::memory_map::*;
 use crate::state_io::{
     CANONICAL_F3CPU_BYTES, CANONICAL_MACHINE_CLOCKS_BYTES, CanonicalF3Cpu, CanonicalMachineClocks,
@@ -45,27 +41,6 @@ pub const FRAME_PIXELS: u32 = 432 * 262;
 pub const IRQ3_DELAY: u64 = 10_000;
 /// Instructions the CPU may run between device events before the scheduler forces the next one.
 pub const SLICE_STEPS: u64 = 200_000;
-
-#[cfg(feature = "profile_slim")]
-unsafe extern "C" {
-    /// `runtime/debug/profile.cpp`: records a cold main/sound region hit, then aborts.
-    fn f3_profile_cold_abort(region: u32, crc: u32, address: u32);
-}
-
-/// Tool-only scanout at VBSTART, when no `GameVideo` is installed. C++ installs a trampoline so
-/// the host callback stays its `std::function`, never an opaque trait object across the ABI.
-#[derive(Clone, Copy)]
-pub struct ScanoutCallback {
-    pub function: unsafe extern "C" fn(*mut c_void, *mut u32, usize),
-    pub userdata: *mut c_void,
-}
-
-/// Pipeline-stage observer installed by the C++ `VideoProbe`.
-#[derive(Clone, Copy)]
-pub struct VideoProbeCallback {
-    pub function: unsafe extern "C" fn(*mut c_void, u8),
-    pub userdata: *mut c_void,
-}
 
 /// Number of 4 KiB ROM pages in the native lookup table.
 const PAGE_COUNT: usize = (ROM_END as usize) / 0x1000;
@@ -141,7 +116,7 @@ pub struct NativePage {
     pub address: u32,
 }
 
-/// One exclusion with its metadata owned by the machine (the C ABI passes C strings).
+/// One instruction-start exclusion with its metadata owned by the machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExcludedRange {
     pub start: u32,
@@ -204,16 +179,16 @@ pub struct MachineState {
     pub roms: MachineConfig,
     pub graphics_assets: GraphicsAssets,
     /// Tool-only scanout at VBSTART, when no `GameVideo` is installed.
-    pub inspect_scanout: Option<ScanoutCallback>,
+    pub inspect_scanout: Option<ScanoutHook>,
     /// Render-only sprite group and behaviour tracking; null = feature off. Never serialized.
     pub sprites: Option<SpriteGroupTracker>,
     /// Host-only per-slot writer attribution (one PC per 16-byte sprite RAM entry); never serialized.
     pub sprite_writers: Option<Box<[u32; 0x1000]>>,
     pub game_video: Option<GameVideo>,
     /// External capture slot installed by the C++ `GameVideo::set_snapshot_target`, or null.
-    pub snapshot_target: *mut SceneSnapshot,
+    pub snapshot_target: Option<SnapshotSlot>,
     /// Pipeline-stage probe installed by the C++ `GameVideo::set_probe`, or null.
-    pub video_probe: Option<VideoProbeCallback>,
+    pub video_probe: Option<ProbeHook>,
     pub sound_bankswitch: bool,
     pub inputs: [u32; 6],
     /// EEPROMIN: service/test, four coins, active low.
@@ -346,12 +321,17 @@ impl Machine {
             inputs[3] = 0xffff_0000;
         }
 
-        let mut state = Box::new(MachineState {
+        let state = Box::new(MachineState {
             cpu: F3Cpu::default(),
-            // SAFETY: the aligned wrapper and both arrays contain only bytes.
-            ram: unsafe { Box::<AlignedRam>::new_zeroed().assume_init() },
-            palette: unsafe { Box::<[u8; PALETTE_RAM_SIZE]>::new_zeroed().assume_init() },
-            graphics: unsafe { Box::<[u8; GRAPHICS_RAM_SIZE]>::new_zeroed().assume_init() },
+            ram: crate::ffi::boxed_zeroed_ram(),
+            palette: vec![0u8; PALETTE_RAM_SIZE]
+                .into_boxed_slice()
+                .try_into()
+                .expect("palette RAM is PALETTE_RAM_SIZE bytes"),
+            graphics: vec![0u8; GRAPHICS_RAM_SIZE]
+                .into_boxed_slice()
+                .try_into()
+                .expect("graphics RAM is GRAPHICS_RAM_SIZE bytes"),
             control: [0; CONTROL_REGISTERS],
             shared: [0; SHARED_RAM_SIZE],
             pixels: vec![0; NATIVE_WIDTH as usize * roms.video.visible_height as usize],
@@ -361,7 +341,7 @@ impl Machine {
             sprites: None,
             sprite_writers: None,
             game_video: None,
-            snapshot_target: ptr::null_mut(),
+            snapshot_target: None,
             video_probe: None,
             sound_bankswitch,
             inputs,
@@ -391,7 +371,6 @@ impl Machine {
             idle: false,
             state_scratch: Vec::new(),
         });
-        state.cpu.runtime = (&raw mut *state).cast::<c_void>();
         let mut machine = Machine { state };
         machine.reset();
         Ok(machine)
@@ -399,18 +378,6 @@ impl Machine {
 }
 
 impl MachineState {
-    /// The CPU pointer generated code and the C ABI see.
-    pub fn cpu_ptr(&mut self) -> *mut F3Cpu {
-        self.bind_cpu_windows();
-        let machine = self as *mut Self;
-        // SAFETY: both pointers are derived from the same exclusive machine borrow.
-        unsafe {
-            let cpu = &raw mut (*machine).cpu;
-            (*cpu).runtime = machine.cast();
-            cpu
-        }
-    }
-
     pub fn rom_region_crcs(&self) -> [u32; 7] {
         self.rom_crcs
     }
@@ -430,15 +397,8 @@ impl MachineState {
 
     /// Observing native scanout materializes a retained GPU-presented frame.
     pub fn native_pixels(&mut self) -> &[u32] {
-        let target = self.snapshot_target;
+        let capture = self.snapshot_target.as_ref().and_then(SnapshotSlot::get);
         if let Some(video) = self.game_video.as_mut() {
-            // SAFETY: a non-null target is the C++ slot that outlives every call until it is
-            // replaced or cleared, exactly as the retired C++ `GameVideo` required.
-            let capture = if target.is_null() {
-                None
-            } else {
-                Some(unsafe { &*target })
-            };
             video.materialize_native_from(&self.graphics_assets, capture);
             let source = video.native_pixels();
             let count = self.pixels.len().min(source.len());
@@ -460,7 +420,7 @@ impl MachineState {
 
     pub fn clear_game_video(&mut self) {
         self.game_video = None;
-        self.snapshot_target = ptr::null_mut();
+        self.snapshot_target = None;
         self.video_probe = None;
     }
 
@@ -534,15 +494,7 @@ impl MachineState {
     }
 
     pub fn bind_cpu_windows(&mut self) {
-        if cfg!(feature = "trace_stacked_sr") {
-            // Route generated RAM writes through Machine so overwrites retire SR marks.
-            self.cpu.ram = ptr::null_mut();
-        } else {
-            self.cpu.ram = self.ram.as_mut_ptr();
-        }
-        self.cpu.rom = self.roms.main.as_ptr();
-        self.cpu.rom_size = self.roms.main.len() as u32;
-        self.cpu.ram_writer = ptr::null_mut();
+        crate::cpu_abi::bind_cpu_windows(self);
     }
 
     pub fn reset_devices(&mut self) {
@@ -560,7 +512,6 @@ impl MachineState {
         }
         self.native_pixels();
         self.cpu = F3Cpu::default();
-        self.cpu.runtime = (self as *mut MachineState).cast::<c_void>();
         self.bind_cpu_windows();
         self.eeprom.reset();
         self.frame = 0;
@@ -839,15 +790,8 @@ impl MachineState {
         if self.time == self.next_vblank {
             if self.game_video.is_some() {
                 self.render_game_frame();
-            } else if let Some(scanout) = self.inspect_scanout {
-                // SAFETY: the host trampoline only observes the machine's own retained frame.
-                unsafe {
-                    (scanout.function)(
-                        scanout.userdata,
-                        self.pixels.as_mut_ptr(),
-                        self.pixels.len(),
-                    );
-                }
+            } else if let Some(scanout) = self.inspect_scanout.as_mut() {
+                scanout.call(&mut self.pixels);
             }
             self.pending_irqs |= 1 << 2;
             self.irq3_at = self.next_vblank.wrapping_add(IRQ3_DELAY);
@@ -907,21 +851,13 @@ impl MachineState {
             .map(|tracker| SpriteGroupsView::new(tracker, &ram.0, &roms.main));
         let vram =
             VideoRam::with_palette(&graphics[..], control, frame.wrapping_add(1), &palette[..]);
-        let mut stage_cb = video_probe.map(|probe| {
-            move |stage: VideoStage| {
-                // SAFETY: the host probe outlives the installed game video.
-                unsafe { (probe.function)(probe.userdata, stage as u8) }
-            }
-        });
+        let mut stage_cb = video_probe
+            .as_mut()
+            .map(|probe| move |stage: VideoStage| probe.call(stage));
         let stage_cb = stage_cb
             .as_mut()
             .map(|callback| callback as &mut dyn FnMut(VideoStage));
-        let target = if snapshot_target.is_null() {
-            None
-        } else {
-            // SAFETY: the C++ capture slot outlives the render call.
-            Some(unsafe { &mut **snapshot_target })
-        };
+        let target = snapshot_target.as_mut().and_then(SnapshotSlot::get_mut);
         video.render_frame_with(
             &vram,
             graphics_assets,
@@ -1106,10 +1042,8 @@ impl MachineState {
         true
     }
 
-    /// # Safety
-    /// `ranges`' `reason`/`evidence` pointers must be null or point at NUL-terminated strings.
-    pub unsafe fn register_exclusions(&mut self, ranges: &[F3ExcludedRange]) -> bool {
-        let mut checked = Vec::with_capacity(ranges.len());
+    /// Replace the instruction-exclusion table. `ranges` must be ordered by `start`.
+    pub fn set_exclusions(&mut self, ranges: Vec<ExcludedRange>) -> bool {
         for (index, range) in ranges.iter().enumerate() {
             if (range.start & 1) != 0 || (range.end & 1) != 0 || range.start >= range.end {
                 return false;
@@ -1120,14 +1054,6 @@ impl MachineState {
             if index != 0 && ranges[index - 1].end > range.start {
                 return false;
             }
-            let (Some(reason), Some(evidence)) = (unsafe { c_string(range.reason) }, unsafe {
-                c_string(range.evidence)
-            }) else {
-                return false;
-            };
-            if reason.is_empty() || evidence.is_empty() {
-                return false;
-            }
             if !self.blocks.is_empty() {
                 let entry = self
                     .blocks
@@ -1136,48 +1062,35 @@ impl MachineState {
                     return false;
                 }
             }
-            checked.push(ExcludedRange {
-                start: range.start,
-                end: range.end,
-                reason,
-                evidence,
-            });
         }
-        self.excluded_code = checked;
+        self.excluded_code = ranges;
         true
     }
 
-    /// # Safety
-    /// Each `bytes` pointer must be null or reference `length` readable bytes.
-    pub unsafe fn register_ram_code(&mut self, ranges: &[F3RamCodeRange]) -> bool {
-        let mut checked = Vec::with_capacity(ranges.len());
+    /// Replace the translated RAM-code table. `ranges` must be ordered by `destination`.
+    pub fn set_ram_code(&mut self, ranges: Vec<RamCode>) -> bool {
         let mut previous_end: u32 = 0;
-        for range in ranges {
-            let end = u64::from(range.destination) + u64::from(range.length);
+        for range in &ranges {
+            let length = range.bytes.len() as u32;
+            let end = u64::from(range.destination) + u64::from(length);
             let work_ram = range.destination >= RAM_BASE && end <= u64::from(RAM_END);
             let sprite_ram = range.destination >= GRAPHICS_BASE
                 && end <= u64::from(GRAPHICS_BASE) + SPRITE_RAM_SIZE as u64;
             if !work_ram && !sprite_ram {
                 return false;
             }
-            if range.bytes.is_null() || range.length == 0 {
+            if range.bytes.is_empty() {
                 return false;
             }
-            if ((range.destination | range.length) & 1) != 0 {
+            if ((range.destination | length) & 1) != 0 {
                 return false;
             }
             if previous_end > range.destination {
                 return false;
             }
             previous_end = end as u32;
-            let bytes =
-                unsafe { std::slice::from_raw_parts(range.bytes, range.length as usize) }.to_vec();
-            checked.push(RamCode {
-                destination: range.destination,
-                bytes,
-            });
         }
-        self.ram_code = checked;
+        self.ram_code = ranges;
         true
     }
 
@@ -1254,11 +1167,7 @@ impl MachineState {
                 .iter()
                 .any(|range| physical_pc >= range.start && physical_pc < range.end);
             if !excluded {
-                // SAFETY: the C++ profile collector is linked into every build that turns this
-                // feature on, and it never returns.
-                unsafe {
-                    f3_profile_cold_abort(0, crc32(&self.roms.main), self.cpu.pc);
-                }
+                crate::ffi::profile_cold_abort(0, crc32(&self.roms.main), self.cpu.pc);
             }
         }
         self.fallback()
@@ -1267,13 +1176,7 @@ impl MachineState {
     fn execute_block(&mut self, index: usize) -> i32 {
         self.native_blocks = self.native_blocks.wrapping_add(1);
         let execute = self.blocks[index].execute.expect("validated block entry");
-        let cpu = self.cpu_ptr();
-        // SAFETY: registration requires a block callable on this CPU. Reentrant bus calls use
-        // the runtime pointer derived from the same exclusive borrow as `cpu`.
-        unsafe {
-            execute(cpu);
-            i32::from((*cpu).halted == 0)
-        }
+        crate::cpu_abi::execute_block(self, execute)
     }
 
     pub fn load_eeprom(&mut self, path: &Path) -> Result<(), String> {
@@ -1444,7 +1347,7 @@ impl MachineState {
         let cpu_state = CanonicalF3Cpu::decode(&cpu_bytes);
         validate_canonical_cpu(&cpu_state)?;
         cpu_state.apply_to(&mut self.cpu);
-        self.cpu.runtime = (self as *mut MachineState).cast::<c_void>();
+        self.bind_cpu_windows();
 
         // 2. Machine clocks, scheduler, inputs & coins
         let mut clock_bytes = [0u8; CANONICAL_MACHINE_CLOCKS_BYTES];
@@ -1504,13 +1407,10 @@ impl MachineState {
             return Err("Invalid audio snapshot".to_owned());
         }
 
-        let target = self.snapshot_target;
-        // SAFETY: the C++ capture slot outlives the load call.
-        let target = if target.is_null() {
-            None
-        } else {
-            Some(unsafe { &mut *target })
-        };
+        let target = self
+            .snapshot_target
+            .as_mut()
+            .and_then(SnapshotSlot::get_mut);
         if let Some(video) = self.game_video.as_mut() {
             let remaining = reader.current();
             video.set_native_pixels(&self.pixels);
