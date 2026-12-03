@@ -140,15 +140,16 @@ MachineRunner::MachineRunner(RunnerConfig config) : config_(std::move(config)) {
     machine_ = std::make_unique<Machine>(RomSet::load(config_.rom_dir, config_.set));
 
     if (config_.record_sprite_writers || !config_.dump_dir.empty()) {
-        machine_->sprite_writers = std::make_unique<std::array<uint32_t, 0x1000>>();
+        machine_->enable_sprite_writers();
     }
 
     if (!config_.profile_path.empty()) {
-        profile_ = std::make_unique<BlockProfileSession>(machine_->roms, config_.profile_path);
+        profile_ = std::make_unique<BlockProfileSession>(machine_->main_rom(), machine_->sound_rom(),
+                                                          config_.profile_path);
     }
 
     if (!config_.wav_path.empty()) {
-        wav_ = std::make_unique<WavWriter>(config_.wav_path, f3rt_audio_sample_rate());
+        wav_ = std::make_unique<WavWriter>(config_.wav_path, machine_->audio_sample_rate());
     }
 
     if (config_.video_diff) {
@@ -182,7 +183,7 @@ MachineRunner::~MachineRunner() = default;
 
 void MachineRunner::drain_audio(bool record_to_wav) {
     size_t count = 0;
-    while ((count = f3rt_audio_render(audio_buffer_.data(), audio_buffer_.size() / 2)) != 0) {
+    while ((count = machine_->audio_render(audio_buffer_.data(), audio_buffer_.size() / 2)) != 0) {
         total_audio_frames_ += count;
         if (wav_ && record_to_wav) {
             wav_->append(std::span(audio_buffer_.data(), count * 2));

@@ -36,7 +36,11 @@ pub const SEQ_FLAG_LOOP: u8 = 0x02;
 
 const fn decode_short_note_velocity(operand: u16) -> u8 {
     let velocity = ((operand >> 8) & 0x7c) as u8;
-    if velocity != 0 { velocity | (velocity >> 5) } else { 1 }
+    if velocity != 0 {
+        velocity | (velocity >> 5)
+    } else {
+        1
+    }
 }
 
 const fn decode_long_note_velocity(operand: u16) -> u8 {
@@ -143,7 +147,11 @@ pub struct TrackData {
 
 impl TrackData {
     fn parse(rom: &RomView, start: u32, end: u32) -> Result<TrackData, &'static str> {
-        let mut stream = StreamReader { rom, position: start, end };
+        let mut stream = StreamReader {
+            rom,
+            position: start,
+            end,
+        };
         let mut events = Vec::new();
 
         while let Some(token) = stream.token()? {
@@ -211,12 +219,16 @@ impl SongData {
 
     /// A song whose arrangement stream opens with a playlist entry selects child sequences.
     pub fn is_arranged(&self) -> bool {
-        self.arrangement().first().is_some_and(StreamEvent::is_arrangement)
+        self.arrangement()
+            .first()
+            .is_some_and(StreamEvent::is_arrangement)
     }
 
     /// The child sequence playing at the 1-based playlist `phase`; 0 when none.
     pub fn selected_child(&self, phase: u8) -> u8 {
-        let entry = usize::from(phase).checked_sub(1).and_then(|i| self.arrangement().get(i));
+        let entry = usize::from(phase)
+            .checked_sub(1)
+            .and_then(|i| self.arrangement().get(i));
         match entry {
             Some(e) if e.is_arrangement() && !e.is_loop_marker() => e.arrangement[0] as u8,
             _ => 0,
@@ -238,7 +250,8 @@ impl SongData {
             ..SongData::default()
         };
 
-        let exponent = rom.try_read_byte(h.wrapping_add(sound_rom::SEQ_HEADER_TIME_SIG_EXP_OFFSET))?;
+        let exponent =
+            rom.try_read_byte(h.wrapping_add(sound_rom::SEQ_HEADER_TIME_SIG_EXP_OFFSET))?;
         if exponent > 8 {
             return Err("unsupported HLE time signature");
         }
@@ -258,9 +271,13 @@ impl SongData {
         // The driver only reads music stream offsets for channels the header assigns, so the HLE
         // plays the conductor, those music channels and the arrangement.
         let mut offsets = [0u32; TOTAL_SONG_STREAMS];
-        let music_streams = song.initial.iter().enumerate().filter_map(|(track, config)| {
-            (config.program != NO_PROGRAM).then_some(FIRST_MUSIC_STREAM_INDEX + track)
-        });
+        let music_streams = song
+            .initial
+            .iter()
+            .enumerate()
+            .filter_map(|(track, config)| {
+                (config.program != NO_PROGRAM).then_some(FIRST_MUSIC_STREAM_INDEX + track)
+            });
         for stream in [CONDUCTOR_STREAM_INDEX, ARRANGEMENT_STREAM_INDEX]
             .into_iter()
             .chain(music_streams)
@@ -321,9 +338,10 @@ fn parse_initial_track(
         .wrapping_add((track_index as u32).wrapping_mul(sound_rom::SEQ_TRACK_RECORD_SIZE as u32));
 
     for n in 0..sound_rom::SEQ_TRACK_RECORD_SIZE as u32 {
-        config
-            .parameters
-            .set_byte(at::program_record + n as usize, rom.try_read_byte(record.wrapping_add(n))?);
+        config.parameters.set_byte(
+            at::program_record + n as usize,
+            rom.try_read_byte(record.wrapping_add(n))?,
+        );
     }
 
     config.program = rom.try_read_u16(record)?;
@@ -351,7 +369,9 @@ impl SequenceBank {
 
         let header_size = rom.try_read_u32(header)?;
         if header_size < 8 + SONG_SLOTS as u32 * 2 + sound_rom::SEQ_HEADER_SIZE
-            || header.checked_add(header_size).is_none_or(|end| end > stream_limit)
+            || header
+                .checked_add(header_size)
+                .is_none_or(|end| end > stream_limit)
         {
             return Err("unsupported HLE sequence bank layout");
         }
@@ -365,9 +385,10 @@ impl SequenceBank {
     /// `songs` holds one entry per slot. Boxed from a Vec: 100 songs would otherwise be built on the
     /// stack first.
     pub fn from_songs(songs: Vec<SongData>) -> SequenceBank {
-        let songs = songs.into_boxed_slice().try_into().unwrap_or_else(|_| {
-            panic!("a sequence bank holds {SONG_SLOTS} songs")
-        });
+        let songs = songs
+            .into_boxed_slice()
+            .try_into()
+            .unwrap_or_else(|_| panic!("a sequence bank holds {SONG_SLOTS} songs"));
         SequenceBank { songs }
     }
 
@@ -417,13 +438,22 @@ impl SequenceBank {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use crate::hle::driver_layout::STANDARD;
+    use std::sync::Arc;
 
     fn song_with_arrangement(events: usize) -> SongData {
         let mut song = SongData::default();
-        let mut stream = vec![StreamEvent { opcode: EV_ARRANGEMENT, ..StreamEvent::default() }; events - 1];
-        stream.push(StreamEvent { opcode: EV_END, ..StreamEvent::default() });
+        let mut stream = vec![
+            StreamEvent {
+                opcode: EV_ARRANGEMENT,
+                ..StreamEvent::default()
+            };
+            events - 1
+        ];
+        stream.push(StreamEvent {
+            opcode: EV_END,
+            ..StreamEvent::default()
+        });
         song.tracks[ARRANGEMENT_STREAM_INDEX] = TrackData { events: stream };
         song
     }
@@ -432,7 +462,11 @@ mod tests {
     fn a_playlist_leaves_the_last_u8_phase_free() {
         let longest = usize::from(u8::MAX) - 1;
         assert_eq!(song_with_arrangement(longest).check_arrangement(), Ok(()));
-        assert!(song_with_arrangement(longest + 1).check_arrangement().is_err());
+        assert!(
+            song_with_arrangement(longest + 1)
+                .check_arrangement()
+                .is_err()
+        );
     }
 
     #[test]
@@ -447,7 +481,10 @@ mod tests {
         let rom: Arc<[u8]> = vec![0; SOUND_ROM_IMAGE_SIZE as usize].into();
         let view = RomView::with_image(rom, 1);
         let start = SOUND_ROM_BASE;
-        assert_eq!(TrackData::parse(&view, start, start + 2).err(), Some("HLE track missing end event"));
+        assert_eq!(
+            TrackData::parse(&view, start, start + 2).err(),
+            Some("HLE track missing end event")
+        );
     }
 
     #[test]
@@ -456,7 +493,10 @@ mod tests {
         let view = RomView::with_image(rom, 1);
         let last = SOUND_ROM_BASE + SOUND_ROM_IMAGE_SIZE - 1;
         assert_eq!(view.try_read_u16(last), Err("HLE ROM read outside image"));
-        assert_eq!(view.try_read_u32(last - 2), Err("HLE ROM read outside image"));
+        assert_eq!(
+            view.try_read_u32(last - 2),
+            Err("HLE ROM read outside image")
+        );
         assert_eq!(view.try_read_byte(last), Ok(0));
     }
 
@@ -469,8 +509,10 @@ mod tests {
         const SLOT: usize = 7;
         const TRACK: usize = SONG + 48;
 
-        let put16 = |rom: &mut [u8], at: usize, n: u16| rom[at..at + 2].copy_from_slice(&n.to_be_bytes());
-        let put32 = |rom: &mut [u8], at: usize, n: u32| rom[at..at + 4].copy_from_slice(&n.to_be_bytes());
+        let put16 =
+            |rom: &mut [u8], at: usize, n: u16| rom[at..at + 2].copy_from_slice(&n.to_be_bytes());
+        let put32 =
+            |rom: &mut [u8], at: usize, n: u32| rom[at..at + 4].copy_from_slice(&n.to_be_bytes());
 
         let base_rom = || {
             let mut rom = vec![0u8; SOUND_ROM_IMAGE_SIZE as usize];
@@ -492,19 +534,28 @@ mod tests {
             for offset in [0u32, 2, 30] {
                 let mut rom = base_rom();
                 match kind {
-                    0 => put32(&mut rom, HEADER, (u32::MAX - (SOUND_ROM_BASE + HEADER as u32) + 1) + offset),
+                    0 => put32(
+                        &mut rom,
+                        HEADER,
+                        (u32::MAX - (SOUND_ROM_BASE + HEADER as u32) + 1) + offset,
+                    ),
                     1 => {
                         put32(&mut rom, STREAM + 8 + SLOT * 4, 0xfffe1000 + offset);
                         put32(&mut rom, 0x1000 + offset as usize, 48);
                     }
                     _ => {
                         let invalid_at = 0x1000 + offset as usize;
-                        put32(&mut rom, SONG + 4, (invalid_at as u32).wrapping_sub(SONG as u32));
+                        put32(
+                            &mut rom,
+                            SONG + 4,
+                            (invalid_at as u32).wrapping_sub(SONG as u32),
+                        );
                         put16(&mut rom, invalid_at + 4, 0x80e9);
                     }
                 }
                 assert!(
-                    SequenceBank::try_parse(&RomView::with_image(rom.into(), 1), &STANDARD).is_err(),
+                    SequenceBank::try_parse(&RomView::with_image(rom.into(), 1), &STANDARD)
+                        .is_err(),
                     "kind {kind} offset {offset}"
                 );
             }

@@ -148,7 +148,8 @@ impl SynthLink {
     }
 
     fn playback_now(&self) -> u64 {
-        self.playback_epoch.wrapping_add(self.clock.wrapping_sub(self.clock_epoch))
+        self.playback_epoch
+            .wrapping_add(self.clock.wrapping_sub(self.clock_epoch))
     }
 
     fn post(&self, kind: CoreInputKind) {
@@ -247,7 +248,8 @@ impl Audio {
     fn restore(&mut self, state: &AudioSnapshot) -> Result<(), &'static str> {
         self.mailbox.restore(state.consumer)?;
         self.link.flush();
-        self.link.rebase(state.clock, self.metrics.tick.load(Ordering::Acquire));
+        self.link
+            .rebase(state.clock, self.metrics.tick.load(Ordering::Acquire));
         self.pcm().discard();
         self.link.command_count = state.commands;
         self.held = state.held;
@@ -391,7 +393,10 @@ mod tests {
     fn advances(link: &SynthLink, log: &Mutex<Vec<CoreInput>>) -> Vec<u64> {
         link.worker.flush();
         let log = log.lock().unwrap();
-        log.iter().filter(|input| input.kind == CoreInputKind::Advance).map(|input| input.tick).collect()
+        log.iter()
+            .filter(|input| input.kind == CoreInputKind::Advance)
+            .map(|input| input.tick)
+            .collect()
     }
 
     #[test]

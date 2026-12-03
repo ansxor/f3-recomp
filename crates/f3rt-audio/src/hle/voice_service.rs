@@ -257,9 +257,16 @@ impl VoicePool {
         }
     }
 
-    pub fn refresh_track(&mut self, sequence: u8, track_index: u8, track: &Track, bank: &SoundBank) {
+    pub fn refresh_track(
+        &mut self,
+        sequence: u8,
+        track_index: u8,
+        track: &Track,
+        bank: &SoundBank,
+    ) {
         for voice in &mut self.voices {
-            if voice.active && voice.owner.sequence == sequence && voice.owner.track == track_index {
+            if voice.active && voice.owner.sequence == sequence && voice.owner.track == track_index
+            {
                 voice.apply_parameters(ParameterUpdate::Ramp, bank, track);
             }
         }
@@ -354,7 +361,10 @@ impl VoiceService {
     ) {
         let mut note = *event;
         note.velocity &= 127; // c16faa clears the velocity flag bit.
-        let immediate = patches.iter().filter(|patch| patch.delay_ticks(bank) == 0).count() as u32;
+        let immediate = patches
+            .iter()
+            .filter(|patch| patch.delay_ticks(bank) == 0)
+            .count() as u32;
         let start = if immediate != 0 {
             self.driver.start(note.tick, immediate)
         } else {
@@ -387,7 +397,8 @@ impl VoiceService {
             if pending.release_trigger {
                 let mut note = pending.note;
                 note.tick = tick;
-                self.pool.begin(&note, pending.patch(), bank, track_of(tracks, &note));
+                self.pool
+                    .begin(&note, pending.patch(), bank, track_of(tracks, &note));
             }
             pending.active = false;
         }
@@ -401,7 +412,8 @@ impl VoiceService {
                 QueueAction::Begin { payload, start } => {
                     let mut note = payload.note;
                     note.tick = start;
-                    self.pool.begin(&note, payload.patch(), bank, track_of(tracks, &note));
+                    self.pool
+                        .begin(&note, payload.patch(), bank, track_of(tracks, &note));
                 }
                 QueueAction::Release { instance, .. } => self.pool.release_instance(instance, bank),
             }
@@ -597,7 +609,9 @@ mod tests {
         assert!(service.queue.push(Pending::default(), 2, 100, 100));
         let mut began = Vec::new();
         while let Some(action) = service.queue.pop_due(1000) {
-            let QueueAction::Begin { start, .. } = action else { panic!("no note-off was queued") };
+            let QueueAction::Begin { start, .. } = action else {
+                panic!("no note-off was queued")
+            };
             let index = service.pool.steal(64);
             service.pool.occupy(index, 64);
             began.push((start, index));

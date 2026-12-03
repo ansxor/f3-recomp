@@ -9,6 +9,9 @@ default = []
 # `F3RT_TRACE_STACKED_SR`: route work-RAM writes through Machine and track the work-RAM offset of
 # every stacked SR low byte. Off by default, exactly like the C++ build option.
 trace_stacked_sr = []
+# `F3_PROFILE_SLIM`: a cold main-CPU hit aborts through the C++ profile collector instead of
+# executing. Off by default, exactly like the C++ build option.
+profile_slim = []
 
 [dependencies]
 f3rt-audio = { path = "../f3rt-audio" }

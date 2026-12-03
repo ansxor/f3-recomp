@@ -780,7 +780,9 @@ TEST(GameVideo, LazyNativeFrameMatchesFdpOracle) {
         for (unsigned index = 0; index < 1800; ++index) {
             input.apply(*machine, index);
             ASSERT_TRUE(machine->run_frame());
-            if (index % 5 == 0) frames.push_back(machine->native_pixels());
+            if (index % 5 == 0)
+                frames.emplace_back(machine->native_pixels().begin(),
+                                    machine->native_pixels().end());
         }
     }
     ASSERT_EQ(game_frames.size(), oracle_frames.size());
@@ -793,7 +795,10 @@ TEST(GameVideo, SaveLoadPreservesNativeFrameAndFutureFrames) {
         std::vector<uint32_t> pixels;
         uint32_t crc;
     };
-    const auto observe = [](f3rt::Machine &m) { return Observation{m.native_pixels(), m.state_crc()}; };
+    const auto observe = [](f3rt::Machine &m) {
+        return Observation{std::vector<uint32_t>(m.native_pixels().begin(), m.native_pixels().end()),
+                           m.state_crc()};
+    };
     std::vector<uint8_t> state;
     Observation at_save;
     std::vector<Observation> future;
@@ -819,7 +824,7 @@ TEST(GameVideo, SaveLoadPreservesNativeFrameAndFutureFrames) {
     auto restored = strict_machine_or_skip(true);
     ASSERT_TRUE(restored) << "ROM-backed strict-native machine unavailable";
     restored->load_state(state);
-    EXPECT_EQ(restored->native_pixels(), at_save.pixels);
+    EXPECT_TRUE(std::ranges::equal(restored->native_pixels(), at_save.pixels));
     EXPECT_EQ(restored->state_crc(), at_save.crc);
     f3rt::runner::SeededScheduleInputSource input(1, f3rt::runner::ScheduleConfig{.versus = false});
     for (unsigned index = 0; index < 900; ++index) input.step(index); // replay the schedule up to the save point

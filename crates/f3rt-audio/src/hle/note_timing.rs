@@ -88,11 +88,19 @@ impl<P: Copy + Default, const CAPACITY: usize> NoteQueue<P, CAPACITY> {
     pub const NONE: u64 = u64::MAX;
 
     pub fn new() -> NoteQueue<P, CAPACITY> {
-        NoteQueue { entries: [NoteQueueEntry::default(); CAPACITY], serial: 0, used: 0 }
+        NoteQueue {
+            entries: [NoteQueueEntry::default(); CAPACITY],
+            serial: 0,
+            used: 0,
+        }
     }
 
     pub fn push(&mut self, payload: P, instance: u64, origin: u64, start: u64) -> bool {
-        let Some(slot) = self.entries.iter_mut().find(|e| e.state == NoteQueueState::Free) else {
+        let Some(slot) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.state == NoteQueueState::Free)
+        else {
             return false;
         };
         *slot = NoteQueueEntry {
@@ -119,7 +127,10 @@ impl<P: Copy + Default, const CAPACITY: usize> NoteQueue<P, CAPACITY> {
         if self.used == 0 {
             return Self::NONE;
         }
-        self.live().map(|(_, e)| e.due_tick()).min().unwrap_or(Self::NONE)
+        self.live()
+            .map(|(_, e)| e.due_tick())
+            .min()
+            .unwrap_or(Self::NONE)
     }
 
     pub fn note_off(&mut self, instance: u64, at: u64) {
@@ -155,7 +166,10 @@ impl<P: Copy + Default, const CAPACITY: usize> NoteQueue<P, CAPACITY> {
         if e.state == NoteQueueState::Started {
             self.entries[picked].state = NoteQueueState::Free;
             self.used -= 1;
-            return Some(QueueAction::Release { instance: e.instance, at: e.off });
+            return Some(QueueAction::Release {
+                instance: e.instance,
+                at: e.off,
+            });
         }
         if e.has_off {
             self.entries[picked].state = NoteQueueState::Started;
@@ -163,7 +177,10 @@ impl<P: Copy + Default, const CAPACITY: usize> NoteQueue<P, CAPACITY> {
             self.entries[picked].state = NoteQueueState::Free;
             self.used -= 1;
         }
-        Some(QueueAction::Begin { payload: e.payload, start: e.start })
+        Some(QueueAction::Begin {
+            payload: e.payload,
+            start: e.start,
+        })
     }
 
     fn live(&self) -> impl Iterator<Item = (usize, &NoteQueueEntry<P>)> {
@@ -227,10 +244,22 @@ mod tests {
         queue.note_off(1, 150);
         assert_eq!(queue.next_event(), 300);
         assert!(drain(&mut queue, 299).is_empty());
-        assert_eq!(drain(&mut queue, 300), [QueueAction::Begin { payload: 7, start: 300 }]);
+        assert_eq!(
+            drain(&mut queue, 300),
+            [QueueAction::Begin {
+                payload: 7,
+                start: 300
+            }]
+        );
         assert_eq!(queue.next_event(), 350);
         assert!(drain(&mut queue, 349).is_empty());
-        assert_eq!(drain(&mut queue, 350), [QueueAction::Release { instance: 1, at: 350 }]);
+        assert_eq!(
+            drain(&mut queue, 350),
+            [QueueAction::Release {
+                instance: 1,
+                at: 350
+            }]
+        );
         assert!(queue.empty());
     }
 
@@ -238,7 +267,13 @@ mod tests {
     fn note_without_a_note_off_starts_once_and_leaves() {
         let mut queue = Queue::new();
         queue.push(1, 1, 0, 10);
-        assert_eq!(drain(&mut queue, 1000), [QueueAction::Begin { payload: 1, start: 10 }]);
+        assert_eq!(
+            drain(&mut queue, 1000),
+            [QueueAction::Begin {
+                payload: 1,
+                start: 10
+            }]
+        );
         assert!(queue.empty());
         assert_eq!(queue.next_event(), Queue::NONE);
     }
@@ -253,10 +288,22 @@ mod tests {
         assert_eq!(
             drain(&mut queue, 400),
             [
-                QueueAction::Begin { payload: 1, start: 100 },
-                QueueAction::Begin { payload: 2, start: 400 },
-                QueueAction::Begin { payload: 3, start: 400 },
-                QueueAction::Release { instance: 1, at: 400 },
+                QueueAction::Begin {
+                    payload: 1,
+                    start: 100
+                },
+                QueueAction::Begin {
+                    payload: 2,
+                    start: 400
+                },
+                QueueAction::Begin {
+                    payload: 3,
+                    start: 400
+                },
+                QueueAction::Release {
+                    instance: 1,
+                    at: 400
+                },
             ]
         );
     }

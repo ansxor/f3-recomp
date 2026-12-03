@@ -1,4 +1,5 @@
 #include "state_io.hpp"
+#include <exception>
 #include <gtest/gtest.h>
 #include <rapidcheck/gtest.h>
 #include <cstring>

@@ -147,7 +147,9 @@ impl<const CHANNELS: usize, const MAX_FRAMES: usize> PlanarAudioBlock<CHANNELS, 
         gain: [f32; 2],
         dry_only: bool,
     ) {
-        let count = MAX_FRAMES.min(frames).min(buses.size().saturating_sub(offset));
+        let count = MAX_FRAMES
+            .min(frames)
+            .min(buses.size().saturating_sub(offset));
         let [gain_l, gain_r] = gain;
         let copy_pair = |dst: &mut Self, dsp_ch: usize, bus_ch: usize| {
             for frame in 0..count {

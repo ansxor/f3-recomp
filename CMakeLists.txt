@@ -26,6 +26,21 @@ include(cmake/dependencies.cmake)
 include(cmake/corrosion.cmake)
 include(cmake/codegen.cmake)
 
+# One feature list: a second `corrosion_set_features` would replace this one.
+set(F3RT_ABI_FEATURES "")
+if(F3RT_SDL AND F3RT_GPU)
+    list(APPEND F3RT_ABI_FEATURES gpu)
+endif()
+if(F3RT_TRACE_STACKED_SR)
+    list(APPEND F3RT_ABI_FEATURES trace_stacked_sr)
+endif()
+if(F3_PROFILE_SLIM)
+    list(APPEND F3RT_ABI_FEATURES profile_slim)
+endif()
+if(F3RT_ABI_FEATURES)
+    corrosion_set_features(f3rt_abi FEATURES ${F3RT_ABI_FEATURES})
+endif()
+
 # --- Core runtime (f3rt) ----------------------------------------------------
 
 # Games opt into custom boot/netplay implementations via games/<game>/{boot,netplay}/.
@@ -57,7 +72,6 @@ set(F3RT_CORE_SOURCES
     runtime/third_party/sha1dc/sha1.c
     runtime/third_party/sha1dc/ubc_check.c
     runtime/rom.cpp
-    runtime/cpu_abi.cpp
     runtime/machine.cpp
     runtime/renderer/fdp/video.cpp
     runtime/renderer/game/video.cpp
@@ -145,7 +159,7 @@ endif()
 
 find_package(Threads REQUIRED)
 target_link_libraries(f3rt
-    PUBLIC f3rt_abi f3rt_video_cxx f3rt_sprites_cxx
+    PUBLIC f3rt_abi f3rt_video_cxx f3rt_sprites_cxx f3rt_machine_cxx
     PRIVATE Threads::Threads ZLIB::ZLIB cpp_yyjson::cpp_yyjson
 )
 # f3rt_video_cxx calls the ProbeHost adaptor defined in f3rt (bridge_video_host.cpp); record the
@@ -351,6 +365,12 @@ if(BUILD_TESTING)
     add_test(NAME f3rt-sprites-cargo-test
         COMMAND ${CMAKE_COMMAND} -E env "CC=${CMAKE_C_COMPILER}" "CXX=${CMAKE_CXX_COMPILER}"
             cargo test -p f3rt-sprites
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+
+    add_test(NAME f3rt-machine-cargo-test
+        COMMAND ${CMAKE_COMMAND} -E env "CC=${CMAKE_C_COMPILER}" "CXX=${CMAKE_CXX_COMPILER}"
+            cargo test -p f3rt-machine
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     )
 

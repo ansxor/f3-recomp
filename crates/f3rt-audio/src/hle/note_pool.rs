@@ -12,7 +12,13 @@ pub struct ActiveNote {
 
 impl Default for ActiveNote {
     fn default() -> ActiveNote {
-        ActiveNote { instance: 0, next: NO_NOTE, remaining: 0, key: 0, kernel_key: 0 }
+        ActiveNote {
+            instance: 0,
+            next: NO_NOTE,
+            remaining: 0,
+            key: 0,
+            kernel_key: 0,
+        }
     }
 }
 
@@ -33,7 +39,10 @@ impl NotePool {
             .into_boxed_slice()
             .try_into()
             .unwrap_or_else(|_| unreachable!());
-        let mut pool = NotePool { notes, free_head: 0 };
+        let mut pool = NotePool {
+            notes,
+            free_head: 0,
+        };
         pool.reset();
         pool
     }
@@ -42,7 +51,11 @@ impl NotePool {
         self.free_head = 0;
         for (n, note) in self.notes.iter_mut().enumerate() {
             *note = ActiveNote {
-                next: if n + 1 == NOTE_CAPACITY { NO_NOTE } else { (n + 1) as u16 },
+                next: if n + 1 == NOTE_CAPACITY {
+                    NO_NOTE
+                } else {
+                    (n + 1) as u16
+                },
                 ..ActiveNote::default()
             };
         }
@@ -174,7 +187,10 @@ mod tests {
         pool.allocate_note(&mut head, 7, 60, 81, 2);
 
         assert!(offs(|f| pool.step_durations(&mut head, 10, f)).is_empty());
-        assert_eq!(offs(|f| pool.step_durations(&mut head, 11, f)), vec![(7, 11)]);
+        assert_eq!(
+            offs(|f| pool.step_durations(&mut head, 11, f)),
+            vec![(7, 11)]
+        );
         assert_eq!(head, NO_NOTE);
     }
 
@@ -194,7 +210,10 @@ mod tests {
         pool.allocate_note(&mut head, 2, 61, 82, 3);
         pool.allocate_note(&mut head, 3, 62, 83, 1);
 
-        assert_eq!(offs(|f| pool.step_durations(&mut head, 0, f)), vec![(3, 0), (1, 0)]);
+        assert_eq!(
+            offs(|f| pool.step_durations(&mut head, 0, f)),
+            vec![(3, 0), (1, 0)]
+        );
         assert_eq!(pool.release_matching_key(&mut head, 82), 2);
     }
 
@@ -220,7 +239,10 @@ mod tests {
         pool.allocate_note(&mut head, 1, 60, 81, 9);
         pool.allocate_note(&mut head, 2, 61, 82, 9);
 
-        assert_eq!(offs(|f| pool.release_all(&mut head, 42, f)), vec![(2, 42), (1, 42)]);
+        assert_eq!(
+            offs(|f| pool.release_all(&mut head, 42, f)),
+            vec![(2, 42), (1, 42)]
+        );
         assert_eq!(head, NO_NOTE);
     }
 

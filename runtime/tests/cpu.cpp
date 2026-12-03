@@ -125,12 +125,8 @@ TEST(Cpu, NativeLookup) {
         cpu.pc = pc;
         cpu.sr = 0x2700;
         const auto count = m->native_blocks;
-        bool rejected = false;
-        try {
-            f3_dispatch(&cpu);
-        } catch (const std::runtime_error &e) {
-            rejected = std::string(e.what()).find("Untranslated") != std::string::npos;
-        }
+        const bool rejected = !f3_dispatch(&cpu) &&
+                              m->last_error().find("Untranslated") != std::string::npos;
         EXPECT_TRUE(rejected && cpu.pc == pc && m->native_blocks == count)
             << "Page gaps, odd PCs and aliases must not execute a nearby entry";
     };
@@ -170,12 +166,7 @@ TEST(Cpu, NativeLookup) {
     hit(DENSE_1, 17);
     cpu.pc = DENSE_1;
     cpu.sr = 0xa700;
-    bool traced = false;
-    try {
-        f3_dispatch(&cpu);
-    } catch (const std::runtime_error &) {
-        traced = true;
-    }
+    const bool traced = !f3_dispatch(&cpu) && !m->last_error().empty();
     EXPECT_TRUE(traced && cpu.pc == DENSE_1)
         << "Trace mode still rejects block execution in strict-native mode";
     EXPECT_TRUE(f3_register_blocks(&cpu, nullptr, 0))
@@ -187,10 +178,10 @@ TEST(Cpu, NativeLookup) {
 // complete saved states, swapped in around each access.
 TEST(Cpu, WideBusBoundaries) {
     auto m = make_machine();
-    const auto seed = [](auto &region) {
+    const auto seed = [](auto &&region) {
         for (size_t i = 0; i < region.size(); ++i) region[i] = uint8_t(i * 37 + 11);
     };
-    seed(m->roms.main);
+    seed(m->main_rom());
     seed(m->ram);
     seed(m->palette);
     seed(m->graphics);
@@ -242,26 +233,19 @@ TEST(Cpu, WideBusBoundaries) {
 }
 
 TEST_F(CpuTest, MainRomBindingAndColdReset) {
-    const uint32_t main_crc = f3rt::crc32(m_m->roms.main.data(), m_m->roms.main.size());
-    EXPECT_TRUE(f3_validate_main_rom(&m_m->cpu, m_m->roms.main.size(), main_crc))
+    const std::span<uint8_t> rom = m_m->main_rom();
+    const uint32_t main_crc = f3rt::crc32(rom.data(), rom.size());
+    EXPECT_TRUE(f3_validate_main_rom(&m_m->cpu, rom.size(), main_crc))
         << "Native main image binding accepts the loaded revision";
-    m_m->roms.main[ROM_PROBE_OFFSET] = 1;
-    bool mismatched = false;
-    try {
-        f3_validate_main_rom(&m_m->cpu, m_m->roms.main.size(), main_crc);
-    } catch (const std::runtime_error &) {
-        mismatched = true;
-    }
-    EXPECT_TRUE(mismatched && !m_m->blocks)
+    m_m->main_rom()[ROM_PROBE_OFFSET] = 1;
+    EXPECT_FALSE(f3_validate_main_rom(&m_m->cpu, rom.size(), main_crc))
         << "Wrong native image is rejected before dispatch registration";
-    m_m->roms.main[ROM_PROBE_OFFSET] = 0;
-    mismatched = false;
-    try {
-        f3_validate_main_rom(&m_m->cpu, 0x100000, main_crc);
-    } catch (const std::runtime_error &) {
-        mismatched = true;
-    }
-    EXPECT_TRUE(mismatched) << "Native image length is bound even when its CRC matches";
+    EXPECT_NE(m_m->last_error().find("mismatch"), std::string::npos);
+    m_m->main_rom()[ROM_PROBE_OFFSET] = 0;
+    EXPECT_FALSE(f3_validate_main_rom(&m_m->cpu, 0x100000, main_crc))
+        << "Native image length is bound even when its CRC matches";
+    EXPECT_NE(m_m->last_error().find("mismatch"), std::string::npos);
+    m_m->reset();
     EXPECT_TRUE(m_m->cpu.steps == 0 && m_m->cpu.pc == TEST_RESET_PC && m_m->cpu.d[0] == 0)
         << "Cold reset does not execute the first opcode";
     EXPECT_EQ(m_m->cpu.dispatch_deadline, 0) << "Reset requires a fresh scheduling boundary";
@@ -415,7 +399,8 @@ TEST_F(CpuTest, NativeRamDispatchRequiresMatchingPayload) {
     m_m->write8(destination, 0);
     cpu.pc = entry;
     cpu.d[0] = 42;
-    EXPECT_THROW(f3_dispatch(&cpu), std::runtime_error);
+    EXPECT_FALSE(f3_dispatch(&cpu));
+    EXPECT_NE(m_m->last_error().find("Untranslated"), std::string::npos);
     EXPECT_EQ(cpu.d[0], 42u);
 }
 
@@ -431,12 +416,8 @@ TEST_F(CpuTest, NativeDispatchFallbackAndExclusions) {
     m_m->reset_main_cpu();
     EXPECT_TRUE(cpu.d[0] == 0xdeadbeef && cpu.sr == 0x2715 && cpu.pc == TEST_RESET_PC)
         << "Reset preserves canonical native D/CCR";
-    bool rejected = false;
-    try {
-        f3_fallback(&cpu);
-    } catch (const std::runtime_error &e) {
-        rejected = std::string(e.what()).find("0x100") != std::string::npos;
-    }
+    EXPECT_EQ(f3_fallback(&cpu), 0);
+    const bool rejected = m_m->last_error().find("0x100") != std::string::npos;
     EXPECT_TRUE(rejected && cpu.pc == TEST_RESET_PC && cpu.d[0] == 0xdeadbeef)
         << "An untranslated instruction is rejected with its PC and does not execute";
     const f3_block bad[] = {{TEST_RESET_PC, native}, {TEST_RESET_PC, native}};
@@ -451,24 +432,17 @@ TEST_F(CpuTest, NativeDispatchFallbackAndExclusions) {
                         EXCLUDED_ALIAS_BASE, EXCLUDED_ALIAS_BASE + 3}) {
         cpu.pc = pc;
         cpu.halted = 0;
-        bool excluded_rejected = false;
-        try {
-            f3_fallback(&cpu);
-        } catch (const std::runtime_error &e) {
-            excluded_rejected =
-                std::string(e.what()).find("Excluded main CPU") != std::string::npos;
-        }
+        f3_fallback(&cpu);
+        const bool excluded_rejected =
+            m_m->last_error().find("Excluded main CPU") != std::string::npos;
         EXPECT_TRUE(excluded_rejected && cpu.halted)
             << "Even, odd and physical-alias excluded targets fail as excluded code";
     }
     cpu.pc = EXCLUDED_END;
     cpu.halted = 0;
-    bool end_untranslated = false;
-    try {
-        f3_fallback(&cpu);
-    } catch (const std::runtime_error &e) {
-        end_untranslated = std::string(e.what()).find("Untranslated main CPU") != std::string::npos;
-    }
+    f3_fallback(&cpu);
+    const bool end_untranslated =
+        m_m->last_error().find("Untranslated main CPU") != std::string::npos;
     EXPECT_TRUE(end_untranslated) << "Exclusive end is not excluded code";
     EXPECT_EQ(f3_read16(&cpu, EXCLUDED_START), 0)
         << "Excluded instruction bytes remain readable as data";
@@ -490,7 +464,7 @@ TEST_F(CpuTest, WatchdogWholeBoardReset) {
     uint64_t expected_frame = 1;
     while (vblank(expected_frame) < deadline && vblank(expected_frame) + f3rt::Machine::IRQ3_DELAY < deadline)
         ++expected_frame;
-    f3rt_audio_set_reset(false);
+    m_m->audio_set_reset(false);
     cpu.pc = WORK_IRQ_HANDLER;
     while (cpu.pc != TEST_RESET_PC && m_m->frame <= expected_frame) {
         f3_idle(&cpu);

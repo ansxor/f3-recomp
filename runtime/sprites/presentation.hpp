@@ -1,5 +1,5 @@
 #pragma once
-#include "f3rt_sprites_cxx/sprites.h"
+#include "f3rt_machine_cxx/machine.h"
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -14,11 +14,11 @@ constexpr uint64_t pack_group_key(uint32_t base, unsigned group_class, uint16_t 
            (uint64_t(gen_x) << 16) | uint64_t(gen_y);
 }
 
-using SpriteGroupSlot = rust_sprites::SpriteGroupSlot;
+using SpriteGroupSlot = rust_machine::SpriteGroupSlot;
 
 struct SpritePresentation {
     std::span<const SpriteGroupSlot> groups;
     bool empty() const { return groups.empty(); }
 };
 
-}
+} // namespace f3rt

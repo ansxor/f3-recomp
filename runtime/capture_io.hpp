@@ -73,15 +73,16 @@ inline void dump_machine(const Machine &m, const std::filesystem::path &root) {
     write_bytes(dir / "shared.bin", m.shared);
     write_argb(dir / "rendered.argb", m.native_pixels());
     write_bmp(dir / "rendered.bmp", m.native_pixels());
-    if (m.sprite_writers) {
+    const std::span<const uint32_t> writers = m.sprite_writers();
+    if (!writers.empty()) {
         std::ofstream sw(dir / "sprite_writers.bin", std::ios::binary);
-        for (uint32_t pc : *m.sprite_writers) le32(sw, pc);
+        for (uint32_t pc : writers) le32(sw, pc);
         if (!sw) throw std::runtime_error("Sprite writers write failed");
     }
 #ifdef F3RT_TRACE_STACKED_SR
     std::ofstream stacked_sr(dir / "stacked_sr_low_bytes.txt");
-    for (size_t offset = 0; offset < m.stacked_sr_low_bytes.size(); ++offset)
-        if (m.stacked_sr_low_bytes[offset]) stacked_sr << offset << '\n';
+    for (size_t offset = 0; offset <= f3rt::RAM_MIRROR_MASK; ++offset)
+        if (m.stacked_sr_contains(offset)) stacked_sr << offset << '\n';
     if (!stacked_sr) throw std::runtime_error("Stacked SR offsets write failed");
 #endif
     std::ofstream state(dir / "cpu.json");

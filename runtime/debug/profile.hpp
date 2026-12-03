@@ -1,5 +1,6 @@
 #pragma once
 #include "f3rt/rom.hpp"
+#include <span>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -16,7 +17,9 @@ class IndirectWatch;
 // Separate output paths are required for concurrent collectors; merge afterwards.
 class BlockProfileSession {
 public:
-    BlockProfileSession(const RomSet &roms, const std::filesystem::path &output);
+    BlockProfileSession(std::span<const uint8_t> main_rom,
+                         std::span<const uint8_t> sound_rom,
+                         const std::filesystem::path &output);
     ~BlockProfileSession();
     BlockProfileSession(const BlockProfileSession &) = delete;
     BlockProfileSession &operator=(const BlockProfileSession &) = delete;

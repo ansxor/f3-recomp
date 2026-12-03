@@ -28,7 +28,12 @@ impl VoiceFilterState {
     /// Zeroes every stage that decayed into the subnormal range, so a silent voice's filter tail
     /// never makes the arithmetic of later spans run at subnormal speed.
     pub fn flush_subnormals(&mut self) {
-        for stage in [&mut self.stage1, &mut self.stage2, &mut self.stage3, &mut self.stage4] {
+        for stage in [
+            &mut self.stage1,
+            &mut self.stage2,
+            &mut self.stage3,
+            &mut self.stage4,
+        ] {
             if stage.abs() < f32::MIN_POSITIVE {
                 *stage = 0.0;
             }
@@ -57,7 +62,12 @@ impl VoiceFilterState {
         } else {
             previous4 + coef2 * (stage3 - previous4)
         };
-        *self = VoiceFilterState { stage1, stage2, stage3, stage4 };
+        *self = VoiceFilterState {
+            stage1,
+            stage2,
+            stage3,
+            stage4,
+        };
         stage4
     }
 }
@@ -71,7 +81,12 @@ mod tests {
     use super::*;
 
     fn state(stage1: f32, stage2: f32, stage3: f32, stage4: f32) -> VoiceFilterState {
-        VoiceFilterState { stage1, stage2, stage3, stage4 }
+        VoiceFilterState {
+            stage1,
+            stage2,
+            stage3,
+            stage4,
+        }
     }
 
     #[test]

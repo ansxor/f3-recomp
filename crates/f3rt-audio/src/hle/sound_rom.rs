@@ -43,8 +43,9 @@ impl Split {
     /// Decodes the 14-byte record at the start of `bytes`.
     pub fn read(bytes: &[u8]) -> Split {
         let record = &bytes[..SPLIT_RECORD_SIZE];
-        let be32 =
-            |at: usize| u32::from_be_bytes([record[at], record[at + 1], record[at + 2], record[at + 3]]);
+        let be32 = |at: usize| {
+            u32::from_be_bytes([record[at], record[at + 1], record[at + 2], record[at + 3]])
+        };
         Split {
             tuning: i16::from_be_bytes([record[0], record[1]]),
             accumulator: be32(2),

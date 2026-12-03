@@ -53,7 +53,8 @@ impl RomView {
     }
 
     pub fn resolve_offset(&self, address: u32) -> u32 {
-        self.try_resolve_offset(address).unwrap_or_else(|reason| panic!("{reason}"))
+        self.try_resolve_offset(address)
+            .unwrap_or_else(|reason| panic!("{reason}"))
     }
 
     /// The image offset `address` maps to under the current bank, or why it maps nowhere.
@@ -77,15 +78,18 @@ impl RomView {
     }
 
     pub fn read_byte(&self, address: u32) -> u8 {
-        self.try_read_byte(address).unwrap_or_else(|reason| panic!("{reason}"))
+        self.try_read_byte(address)
+            .unwrap_or_else(|reason| panic!("{reason}"))
     }
 
     pub fn read_u16(&self, address: u32) -> u16 {
-        self.try_read_u16(address).unwrap_or_else(|reason| panic!("{reason}"))
+        self.try_read_u16(address)
+            .unwrap_or_else(|reason| panic!("{reason}"))
     }
 
     pub fn read_u32(&self, address: u32) -> u32 {
-        self.try_read_u32(address).unwrap_or_else(|reason| panic!("{reason}"))
+        self.try_read_u32(address)
+            .unwrap_or_else(|reason| panic!("{reason}"))
     }
 
     pub fn try_read_byte(&self, address: u32) -> Result<u8, &'static str> {

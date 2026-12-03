@@ -384,7 +384,7 @@ public:
         destroy();
         auto machine = runner::create_strict_machine(rom_dir, set, game_video || video_diff);
         if (sprite_writers)
-            machine->sprite_writers = std::make_unique<std::array<uint32_t, 0x1000>>();
+            machine->enable_sprite_writers();
         if (video_diff) {
             m_verifier = std::make_unique<OracleVerifier>(machine->graphics_assets, machine->roms.video);
         } else if (!game_video) {
@@ -405,7 +405,7 @@ public:
         return {{"set", m_set},
                 {"frame", m.frame},
                 {"state_size", m.state_size()},
-                {"sample_rate", f3rt_audio_sample_rate()},
+                {"sample_rate", m.audio_sample_rate()},
                 {"width", unsigned(geometry::NATIVE_WIDTH)},
                 {"height", unsigned(geometry::HEIGHT)},
                 {"game_video", game_video || video_diff},
@@ -446,7 +446,7 @@ json step(const Args &p) {
         if (wav_path) {
             const std::filesystem::path path(*wav_path);
             if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path());
-            wav = std::make_unique<WavWriter>(path, f3rt_audio_sample_rate());
+            wav = std::make_unique<WavWriter>(path, m.audio_sample_rate());
         }
 
         std::vector<int16_t> captured;
@@ -454,7 +454,7 @@ json step(const Args &p) {
         uint64_t audio_frames = 0, nonzero = 0;
         int peak = 0;
         auto drain = [&] {
-            while (const size_t count = f3rt_audio_render(block.data(), block.size() / 2)) {
+            while (const size_t count = m.audio_render(block.data(), block.size() / 2)) {
                 audio_frames += count;
                 const std::span<const int16_t> samples(block.data(), count * 2);
                 for (const int16_t s : samples) {
@@ -751,9 +751,10 @@ json sprites(const Args &p) {
         json r = sprites_json(m, walk, start, drawn_only);
         r["frame"] = m.frame;
         r["address"] = GRAPHICS_BASE;
-        if (m.sprite_writers) {
+        const std::span<const uint32_t> writer_pcs = m.sprite_writers();
+        if (!writer_pcs.empty()) {
             json writers = json::array();
-            for (const uint32_t pc : *m.sprite_writers) writers.push_back(pc);
+            for (const uint32_t pc : writer_pcs) writers.push_back(pc);
             r["writers"] = std::move(writers);
         } else {
             r["writers"] = nullptr;
@@ -789,13 +790,13 @@ json sprites(const Args &p) {
 
     json audio_stats() {
         machine();
-        const f3rt_audio_stats s = f3rt_audio_performance_stats();
+        const f3rt_audio_stats s = machine().audio_performance_stats();
         return {{"commands", s.commands},
                 {"rendered_frames", s.rendered_frames},
                 {"voices_started", s.voices_started},
                 {"render_ns", s.render_ns},
                 {"voices_active", s.voices_active},
-                {"sample_rate", f3rt_audio_sample_rate()}};
+                {"sample_rate", machine().audio_sample_rate()}};
     }
 
 private:
@@ -830,10 +831,11 @@ private:
         if (region.name == "palette") return {m.palette.begin(), m.palette.end()};
         if (region.name == "control") return {m.control.begin(), m.control.end()};
         if (region.name == "shared") return {m.shared.begin(), m.shared.end()};
-        if (!m.sprite_writers) throw std::runtime_error("sprite_writers is off: init with sprite_writers:true");
+        const std::span<const uint32_t> writer_pcs = m.sprite_writers();
+        if (writer_pcs.empty()) throw std::runtime_error("sprite_writers is off: init with sprite_writers:true");
         std::vector<uint8_t> out;
         out.reserve(region.size);
-        for (const uint32_t pc : *m.sprite_writers)
+        for (const uint32_t pc : writer_pcs)
             for (int shift = 24; shift >= 0; shift -= 8) out.push_back(uint8_t(pc >> shift));
         return out;
     }
@@ -939,7 +941,8 @@ private:
                        {"drawn", e.drawn},
                        {"culled", e.culled},
                        {"notes", std::move(notes)}};
-            if (m.sprite_writers) entry["writer_pc"] = (*m.sprite_writers)[size_t(e.bank) * 0x800 + e.slot];
+            const std::span<const uint32_t> writer_pcs = m.sprite_writers();
+            if (!writer_pcs.empty()) entry["writer_pc"] = writer_pcs[size_t(e.bank) * 0x800 + e.slot];
             entries.push_back(std::move(entry));
         }
         return {{"entries", std::move(entries)},

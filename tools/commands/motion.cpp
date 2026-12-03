@@ -228,7 +228,7 @@ int comparison(const Options &o) {
     const auto &base = m.game_video->scene_snapshot();
     require(!base.fallback, "Cannot demonstrate motion on a fallback frame");
     const auto before = state(m);
-    const auto pixels = m.native_pixels();
+    const std::vector<uint32_t> pixels(m.native_pixels().begin(), m.native_pixels().end());
     ScopedWindow window("GPU temporal motion proof (LEFT: native / RIGHT: motion)",
                         int(o.video.width() * 2), int(o.video.height()));
     f3rt::GpuVideo gpu(window.value, o.video, m.graphics_assets.playfield_tiles(), m.graphics_assets.sprite_tiles(),
@@ -381,7 +381,7 @@ int comparison(const Options &o) {
             std::this_thread::sleep_until(std::min(next_frame, next_present));
         }
     }
-    require(before == state(m) && pixels == m.native_pixels(),
+    require(before == state(m) && std::ranges::equal(pixels, m.native_pixels()),
             "Live comparison changed frozen machine/native state");
     std::cout << "DEMO-SUCCESS render_native_steps=" << step
               << " drawable_submissions=" << submitted
@@ -463,7 +463,7 @@ int cmd_motion(int argc, char **argv) try {
         if ((m.frame - 1) % o.every != 0 && m.frame != o.frames) continue;
         ++samples;
         const auto before = state(m);
-        const auto pixels = m.native_pixels();
+        const std::vector<uint32_t> pixels(m.native_pixels().begin(), m.native_pixels().end());
         require(before == ref_states[ref_state_idx++],
                 "Seeded canonical state parity frame " + std::to_string(m.frame));
         gpu.render(scene, canonical);
@@ -530,7 +530,7 @@ int cmd_motion(int argc, char **argv) try {
             }
         }
         visible += frame_visible;
-        require(before == state(m) && pixels == m.native_pixels(),
+        require(before == state(m) && std::ranges::equal(pixels, m.native_pixels()),
                 "GPU presentations mutated serialized state/native pixels");
         if (m.frame == o.frames) {
             replay_post = before;

@@ -51,7 +51,7 @@ FastBootResult run_fast_boot(Machine &machine, const GameBoot &boot,
                 throw std::runtime_error("CPU halted at " + std::to_string(machine.cpu.pc));
             ++result.frames;
             size_t count;
-            while ((count = f3rt_audio_render(samples.data(), samples.size() / 2)) != 0)
+            while ((count = machine.audio_render(samples.data(), samples.size() / 2)) != 0)
                 if (request.audio)
                     request.audio(std::span<const int16_t>(samples.data(), count * 2));
             if (request.cancelled && result.frames % 30 == 0 && request.cancelled()) break;

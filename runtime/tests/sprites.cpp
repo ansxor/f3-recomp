@@ -152,7 +152,7 @@ void present(rust_video::RenderEnhancements &stages, f3rt::Machine &m,
     auto latched = rust_sprites(sprites);
     stages.present(rust::Slice<const rust_video::SceneSprite>(latched.data(), latched.size()),
                    tracker.rust_handle(), {m.ram.data(), m.ram.size()},
-                   {m.roms.main.data(), m.roms.main.size()}, flipped, out);
+                   {m.main_rom().data(), m.main_rom().size()}, flipped, out);
 }
 } // namespace
 
@@ -404,7 +404,7 @@ TEST(SpriteSystem, RomMotionGroupPairing) {
     for (uint64_t f = 0; f < frames; ++f) {
         if (!m->run_frame() || m->cpu.halted) break;
         std::array<int16_t, 8192> audio;
-        while (f3rt_audio_render(audio.data(), audio.size() / 2) != 0) {
+        while (m->audio_render(audio.data(), audio.size() / 2) != 0) {
         }
         const f3rt::SceneSnapshot &scene = m->game_video->scene_snapshot();
         ++runs;

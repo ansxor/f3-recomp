@@ -21,34 +21,37 @@ private:
     std::span<const uint8_t> m_ram;
 };
 
+// Thin façade over the sprite-group tracker the Rust `Machine` owns. Constructing one installs
+// (or replaces) the machine's tracker, exactly like the retired `make_game_sprites` path.
 class SpriteGroupTracker {
 public:
-    SpriteGroupTracker(Machine &machine, const SpriteGroupTable &table);
+    SpriteGroupTracker(Machine &machine, const SpriteGroupTable &table, bool full_detail = false);
     SpriteGroupTracker(const SpriteGroupTracker &) = delete;
     SpriteGroupTracker &operator=(const SpriteGroupTracker &) = delete;
+    ~SpriteGroupTracker();
 
-    bool groups_active() const { return m_inner->groups_active(); }
+    bool groups_active() const;
     std::span<const SpriteGroupSlot> slots() const;
     MachineRam ram() const;
     std::span<const uint8_t> main_rom() const;
     // Opaque Rust handle the enhancement stages reborrow to read sprite groups.
-    std::uintptr_t rust_handle() const { return m_inner->rust_handle(); }
+    std::uintptr_t rust_handle() const;
 
-    void enable_commandw_full_detail() { m_inner->enable_commandw_full_detail(); }
+    void enable_commandw_full_detail();
 
     SpriteGroupSlot current_root(uint64_t key) const;
     void note_write(uint32_t address, unsigned width);
-    void count_ambiguity() { m_inner->count_ambiguity(); }
-    void frame_end() { m_inner->frame_end(); }
-    void reset() { m_inner->reset(); }
+    void count_ambiguity();
+    void frame_end();
+    void reset();
 
     void write_summary(std::ostream &out) const;
     void write_report(std::ostream &out) const;
 
 private:
     Machine &m_machine;
-    rust::Box<rust_sprites::SpriteGroupTracker> m_inner;
     mutable std::array<SpriteGroupSlot, SPRITE_SLOTS> m_slots_cache{};
+    bool m_full_detail = false;
 };
 
-}
+} // namespace f3rt

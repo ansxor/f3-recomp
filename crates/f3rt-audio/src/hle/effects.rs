@@ -121,7 +121,9 @@ struct Zone {
 
 impl Zone {
     fn new(controls: &Controls, label: &str) -> Zone {
-        Zone { index: controls.zone(label) }
+        Zone {
+            index: controls.zone(label),
+        }
     }
 
     fn set<D: FaustDsp<T = FaustFloat>>(&self, dsp: &mut D, value: f32) {
@@ -238,8 +240,8 @@ struct TankConstants {
     scale: f32, // input scale: G59 * G4 (Chorus/Echo) or ASR * G4 (Reverb)
     leak: f32,  // G3: one-pole leak of the mono input, gain (1 - leak) * scale
     c1: f32,
-    c2: f32, // G108 / 8 and G108 * 0.875: recirculation through the damping poles
-    g: f32,  // all-pass gain of the 168/276 pair (G8), (1 - g^2) = G10
+    c2: f32,         // G108 / 8 and G108 * 0.875: recirculation through the damping poles
+    g: f32,          // all-pass gain of the 168/276 pair (G8), (1 - g^2) = G10
     tap_l: [f32; 3], // wet weights of W48 / W68 / W85 at 384/4/26 (L)
     tap_r: [f32; 3], // ... and 1105/242/180 (R)
 }
@@ -465,7 +467,8 @@ impl EffectDsp for ChorusProgram {
         let p2 = ctx.parameters[2];
         self.common.apply(&mut *self.dsp, &CommonParams::new(ctx));
         self.tank.apply(&mut *self.dsp, &TankConstants::default());
-        self.feedback.apply(&mut *self.dsp, &FeedbackParams::new(ctx));
+        self.feedback
+            .apply(&mut *self.dsp, &FeedbackParams::new(ctx));
         self.lfo_a.set_rate(&mut *self.dsp, lfo_rate(p2, 196.608));
         self.lfo_b.set_rate(&mut *self.dsp, lfo_rate(p2, 296.4));
     }
@@ -516,15 +519,21 @@ impl EchoProgram {
 impl EffectDsp for EchoProgram {
     fn apply(&mut self, ctx: &EffectContext) {
         let p = &ctx.parameters;
-        let common = CommonParams { decay: 0.25, damp: 0.3125, ..CommonParams::new(ctx) };
+        let common = CommonParams {
+            decay: 0.25,
+            damp: 0.3125,
+            ..CommonParams::new(ctx)
+        };
         self.common.apply(&mut *self.dsp, &common);
         self.tank.apply(&mut *self.dsp, &TankConstants::default());
-        self.feedback.apply(&mut *self.dsp, &FeedbackParams::new(ctx));
+        self.feedback
+            .apply(&mut *self.dsp, &FeedbackParams::new(ctx));
         let nibble = (p[6] >> 4) as u32;
         let tap = ((p[1] as i8) as f32).clamp(0.0, 127.0);
         self.echo.set(&mut *self.dsp, p[2] as f32 * 112.0);
         self.mod_center.set(&mut *self.dsp, tap * 256.0 + 0.49);
-        self.enhance.set(&mut *self.dsp, ((nibble * nibble + 3) as f32) / 1024.0);
+        self.enhance
+            .set(&mut *self.dsp, ((nibble * nibble + 3) as f32) / 1024.0);
     }
 
     fn compute(&mut self, frames: usize, inputs: &[&[f32]; 6], outputs: &mut [&mut [f32]; 3]) {
@@ -574,7 +583,8 @@ impl EffectDsp for HallProgram {
         };
         let g = p[7] as f32 / 128.0;
         self.common.apply(&mut *self.dsp, &common);
-        self.a.set(&mut *self.dsp, (u32::from(p[0]) + 7) as f32 / 128.0);
+        self.a
+            .set(&mut *self.dsp, (u32::from(p[0]) + 7) as f32 / 128.0);
         self.g.set(&mut *self.dsp, g);
         self.g2.set(&mut *self.dsp, 0.796875 * g);
         self.g108.set(&mut *self.dsp, p[1] as f32 / 128.0);
@@ -634,8 +644,9 @@ impl EffectDsp for OverdriveProgram {
         let word = |offset: usize| u16::from_be_bytes([ctx.rom[offset], ctx.rom[offset + 1]]);
         let nonnegative = |value: u8| i32::from((value as i8).max(0));
         let pan = |index: i32| {
-            f32::from(word(ctx.layout.volume_pan_table_offset as usize + 2 * index as usize))
-                / 32768.0
+            f32::from(word(
+                ctx.layout.volume_pan_table_offset as usize + 2 * index as usize,
+            )) / 32768.0
         };
         let square = |value: u8| {
             let n = i32::from(value & 15);
@@ -647,11 +658,15 @@ impl EffectDsp for OverdriveProgram {
         let effects = nonnegative(p[8]);
         let reverb = nonnegative(p[9]);
         let rate = word((ctx.layout.phase_rate_table - 0xc00000) as usize + 2 * usize::from(p[2]));
-        self.lfo.set_rate(&mut *self.dsp, f64::from(rate) / 8388608.0);
+        self.lfo
+            .set_rate(&mut *self.dsp, f64::from(rate) / 8388608.0);
         for (label, value) in [
             ("tank_decay", decay << 16),
             ("allpass", allpass << 16),
-            ("allpass_complement", (0x3fffffff - (allpass << 8).pow(2)) >> 7),
+            (
+                "allpass_complement",
+                (0x3fffffff - (allpass << 8).pow(2)) >> 7,
+            ),
             ("short_feedback", i32::from(p[1] as i8) << 16),
             ("envelope_limit", i32::from(p[3] >> 4) << 19),
             ("address_gain", square(p[3])),
@@ -711,7 +726,10 @@ impl Programs {
             Program::Chorus => Some(&mut self.chorus),
             Program::Echo => Some(&mut self.echo),
             Program::Hall => Some(&mut self.hall),
-            Program::Overdrive => self.overdrive.as_deref_mut().map(|p| p as &mut dyn EffectDsp),
+            Program::Overdrive => self
+                .overdrive
+                .as_deref_mut()
+                .map(|p| p as &mut dyn EffectDsp),
             Program::Mute | Program::None => None,
         }
     }
@@ -796,8 +814,11 @@ impl BypassDetector {
 
     fn observe_peaks(&mut self, peaks: &[f32]) {
         for &peak in peaks {
-            self.current_bucket_peak =
-                if self.current_bucket_peak < peak { peak } else { self.current_bucket_peak };
+            self.current_bucket_peak = if self.current_bucket_peak < peak {
+                peak
+            } else {
+                self.current_bucket_peak
+            };
             self.bucket_frames += 1;
             if self.bucket_frames >= K_BUCKET_SIZE {
                 self.bucket_peaks[self.bucket_idx] = self.current_bucket_peak;
@@ -814,7 +835,11 @@ impl BypassDetector {
         }
         let mut peak = self.current_bucket_peak;
         for bucket_peak in self.bucket_peaks {
-            peak = if peak < bucket_peak { bucket_peak } else { peak };
+            peak = if peak < bucket_peak {
+                bucket_peak
+            } else {
+                peak
+            };
         }
         if peak < K_THRESHOLD {
             self.bucket_peaks.fill(0.0);
@@ -894,7 +919,8 @@ impl Effects {
         };
         // Row bytes 6..15 are p0..p9 in the order the sound commands set them (confirmed by diffing the
         // DSP registers after patching row bytes).
-        self.parameters.copy_from_slice(&self.rom[row + 6..row + 16]);
+        self.parameters
+            .copy_from_slice(&self.rom[row + 6..row + 16]);
         if program != self.program {
             self.clear_program(program);
         }
@@ -921,7 +947,12 @@ impl Effects {
     }
 
     pub fn reset(&mut self) {
-        for program in [Program::Reverb, Program::Chorus, Program::Echo, Program::Hall] {
+        for program in [
+            Program::Reverb,
+            Program::Chorus,
+            Program::Echo,
+            Program::Hall,
+        ] {
             self.clear_program(program);
         }
         self.programs.overdrive = None;
@@ -996,7 +1027,11 @@ impl Effects {
     }
 
     fn context(&self) -> EffectContext {
-        EffectContext { rom: Arc::clone(&self.rom), layout: self.layout, parameters: self.parameters }
+        EffectContext {
+            rom: Arc::clone(&self.rom),
+            layout: self.layout,
+            parameters: self.parameters,
+        }
     }
 
     fn active_dsp_mut(&mut self) -> Option<&mut dyn EffectDsp> {
@@ -1200,7 +1235,9 @@ mod tests {
     }
 
     fn loudest(stereo: &StereoBlock) -> f32 {
-        stereo.samples[..stereo.size() * 2].iter().fold(0.0, |peak, &s| peak.max(s.abs()))
+        stereo.samples[..stereo.size() * 2]
+            .iter()
+            .fold(0.0, |peak, &s| peak.max(s.abs()))
     }
 
     #[test]
@@ -1218,7 +1255,10 @@ mod tests {
         let silence = bus_block(0.0);
         let mut silent_frames = 0;
         while !effects.bypassed() {
-            assert!(silent_frames < 8 * K_DELAY_BUFFER_SIZE, "the reverb never fell asleep");
+            assert!(
+                silent_frames < 8 * K_DELAY_BUFFER_SIZE,
+                "the reverb never fell asleep"
+            );
             let stereo = mixed(&mut effects, &silence);
             assert!(stereo.samples[..K_CHUNK * 2].iter().all(|s| s.is_finite()));
             silent_frames += K_CHUNK;

@@ -1,28 +1,14 @@
 #include "renderer/game/video.hpp"
 #include "generated_config/enhancements.hpp"
 #include "f3rt/machine.hpp"
-#include "sprites/sprite_system.hpp"
-#include "sprites/groups.hpp"
-#include <algorithm>
 #include <ostream>
 #include <stdexcept>
 
 namespace f3rt {
 namespace {
 
-rust_video::VideoConfig rust_config(const VideoConfig &config) {
-    return {config.rotation,       config.sprite_lag,
-            config.visible_y,      config.visible_height,
-            config.extend,         config.extended_alt_maps,
-            config.full_resolution_alt_maps};
-}
-
-rust::Slice<const uint8_t> view_of(std::span<const uint8_t> span) {
-    return rust::Slice<const uint8_t>(span.data(), span.size());
-}
-
-// The renderer is compiled against games/<game>/config.toml [video]; a ROM set
-// carrying different geometry must never be drawn with it.
+// The renderer is compiled against games/<game>/config.toml [video]; a ROM set carrying different
+// geometry must never be drawn with it.
 Machine &require_matching_video(Machine &machine) {
     if (!game_config::matches(machine.roms.video))
         throw std::runtime_error(
@@ -31,12 +17,8 @@ Machine &require_matching_video(Machine &machine) {
     return machine;
 }
 
-rust::Box<rust_video::SpritePresentation> rust_presentation(const SpritePresentation *source) {
-    auto presented = rust_video::new_sprite_presentation();
-    if (!source) return presented;
-    for (const auto &group : source->groups)
-        presented->push_group(group.key, group.x, group.y, group.pc);
-    return presented;
+extern "C" void probe_enter_trampoline(void *userdata, uint8_t stage) {
+    static_cast<GameVideo *>(userdata)->probe_enter(stage);
 }
 
 } // namespace
@@ -46,34 +28,55 @@ GameVideo::GameVideo(Machine &machine)
                 rust_video::new_render_enhancements(game_config::game_frame_counter)) {}
 
 GameVideo::GameVideo(Machine &machine, rust::Box<rust_video::RenderEnhancements> enhancements)
-    : m_machine(require_matching_video(machine)), m_enhancements(std::move(enhancements)),
-      m_video(rust_video::new_game_video(rust_config(machine.roms.video))),
+    : m_machine(require_matching_video(machine)),
       m_snapshot_storage(std::make_unique<SceneSnapshot>(machine.roms.video)) {
+    m_machine.install_video(m_machine.roms.video,
+                            rust_video::release_render_enhancements(std::move(enhancements)));
+    set_snapshot_target(nullptr);
     reset();
 }
 
-SceneSnapshot &GameVideo::next_snapshot_slot() {
+GameVideo::~GameVideo() { m_machine.clear_video(); }
+
+uintptr_t GameVideo::handle() const {
+    return const_cast<GameVideo *>(this)->m_machine.game_video_handle();
+}
+
+SceneSnapshot &GameVideo::next_snapshot_slot() const {
     return m_snapshot_target ? *m_snapshot_target : *m_snapshot_storage;
 }
 
+void GameVideo::set_snapshot_target(SceneSnapshot *target) {
+    m_snapshot_target = target;
+    auto &slot = const_cast<GameVideo *>(this)->next_snapshot_slot();
+    m_machine.set_snapshot_target(
+        reinterpret_cast<uintptr_t>(&slot.destination()));
+}
+
+void GameVideo::capture_fallback() {
+    auto &slot = const_cast<GameVideo *>(this)->next_snapshot_slot();
+    slot.capture_fallback();
+    slot.refresh();
+}
+
 void GameVideo::reset() {
-    m_video->reset_with(m_machine.graphics_assets.inner(), *m_enhancements);
-    next_snapshot_slot().capture_fallback();
-    next_snapshot_slot().refresh();
+    m_machine.reset_video();
+    capture_fallback();
 }
 
 void GameVideo::render_frame() {
-    auto &m = m_machine;
-    const SpritePresentation presentation =
-        m.sprites && m.sprites->active() ? m.sprites->presentation() : SpritePresentation{};
-    auto rust_presented = rust_presentation(&presentation);
-    rust_video::ProbeHost probe{m_probe};
-    const auto tracker = m.sprites ? m.sprites->tracker().rust_handle() : 0;
-    SceneSnapshot &target = next_snapshot_slot();
-    m_video->render_frame(m.graphics_assets.inner(), view_of(m.graphics), view_of(m.control),
-                          view_of(m.palette), m.frame + 1, *rust_presented, probe, *m_enhancements,
-                          tracker, view_of(m.ram), view_of(m.roms.main), target.destination());
-    target.refresh();
+    m_machine.render_frame_now();
+    const_cast<GameVideo *>(this)->next_snapshot_slot().refresh();
+}
+
+void GameVideo::set_probe(VideoProbe *probe) {
+    m_probe = probe;
+    m_machine.set_video_probe(probe ? reinterpret_cast<uintptr_t>(&probe_enter_trampoline) : 0,
+                              probe);
+}
+
+void GameVideo::probe_enter(unsigned stage) {
+    if (m_probe) m_probe->enter(VideoStage(stage));
 }
 
 const SceneSnapshot &GameVideo::scene_snapshot() const {
@@ -83,18 +86,18 @@ const SceneSnapshot &GameVideo::scene_snapshot() const {
 }
 
 ScenePixel GameVideo::playfield_pixel(unsigned layer, int x, int y, bool flipped, bool alt) const {
-    const auto pixel = m_video->playfield_pixel(layer, x, y, flipped,
-                                               m_machine.graphics_assets.inner(), alt);
+    const auto pixel = rust_video::game_video_playfield_pixel(
+        handle(), layer, x, y, flipped, m_machine.graphics_assets.inner(), alt);
     return {pixel.palette, pixel.flags};
 }
 
 ScenePixel GameVideo::text_pixel(int x, int y, bool flipped) const {
-    const auto pixel = m_video->text_pixel(x, y, flipped);
+    const auto pixel = rust_video::game_video_text_pixel(handle(), x, y, flipped);
     return {pixel.palette, pixel.flags};
 }
 
 SceneRow GameVideo::row(unsigned screen_y) const {
-    const auto row = m_video->row(screen_y);
+    const auto row = rust_video::game_video_row(handle(), screen_y);
     SceneRow out{};
     for (unsigned i = 0; i < 4; ++i) {
         const auto &pf = row.playfields[i];
@@ -132,8 +135,8 @@ SceneRow GameVideo::row(unsigned screen_y) const {
 
 std::vector<SceneSprite> GameVideo::sprite_snapshot() const {
     std::vector<rust_video::SceneSprite> buffer(MAX_HARDWARE_SPRITES);
-    const size_t count = m_video->sprite_list(
-        rust::Slice<rust_video::SceneSprite>(buffer.data(), buffer.size()));
+    const size_t count = rust_video::game_video_sprite_list(
+        handle(), rust::Slice<rust_video::SceneSprite>(buffer.data(), buffer.size()));
     std::vector<SceneSprite> out;
     out.reserve(count);
     for (size_t i = 0; i < count; ++i) {
@@ -146,40 +149,21 @@ std::vector<SceneSprite> GameVideo::sprite_snapshot() const {
 }
 
 void GameVideo::raster_sprites(std::span<uint16_t> plane) const {
-    m_video->raster_sprites(m_machine.graphics_assets.inner(),
-                            rust::Slice<uint16_t>(plane.data(), plane.size()));
+    rust_video::game_video_raster_sprites(
+        handle(), m_machine.graphics_assets.inner(),
+        rust::Slice<uint16_t>(plane.data(), plane.size()));
 }
 
 void GameVideo::report(std::ostream &output) const {
-    output << m_enhancements->report() << m_video->report();
+    output << rust_video::game_video_report(handle());
 }
 
-size_t GameVideo::state_size() const { return m_video->state_size(); }
-
-void GameVideo::save_state(std::span<uint8_t> dst) const {
-    if (dst.size() != state_size()) throw std::invalid_argument("GameVideo::save_state size mismatch");
-    auto &video = const_cast<rust_video::GameVideo &>(*m_video);
-    video.save_state(rust::Slice<uint8_t>(dst.data(), dst.size()),
-                     m_machine.graphics_assets.inner());
-}
+size_t GameVideo::state_size() const { return rust_video::game_video_state_size(handle()); }
 
 void GameVideo::materialize_native() const {
-    auto &video = const_cast<rust_video::GameVideo &>(*m_video);
-    const auto &target =
-        m_snapshot_target ? *m_snapshot_target : *m_snapshot_storage;
-    video.materialize_native(m_machine.graphics_assets.inner(), target.inner());
-    const auto pixels = video.native_pixels();
-    std::ranges::copy(pixels, m_machine.m_pixels.begin());
-}
-
-void GameVideo::load_state(std::span<const uint8_t> src) {
-    if (src.size() != state_size()) throw std::invalid_argument("GameVideo::load_state size mismatch");
-    m_video->set_native_pixels(rust::Slice<const uint32_t>(
-        m_machine.m_pixels.data(), m_machine.m_pixels.size()));
-    SceneSnapshot &target = next_snapshot_slot();
-    m_video->load_state(rust::Slice<const uint8_t>(src.data(), src.size()), *m_enhancements,
-                        target.destination());
-    target.refresh();
+    auto &slot = const_cast<GameVideo *>(this)->next_snapshot_slot();
+    rust_video::game_video_materialize_native(handle(), m_machine.graphics_assets.inner(),
+                                              slot.destination());
 }
 
 } // namespace f3rt

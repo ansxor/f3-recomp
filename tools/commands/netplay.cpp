@@ -201,7 +201,7 @@ int cmd_netplay(int argc, char **argv) try {
             if (!machine->run_frame()) {
                 throw std::runtime_error("Emulation failure while waiting for versus trigger");
             }
-            f3rt_audio_finish_frame();
+            machine->audio_finish_frame();
 
             bool in_vs = netplay_hook->in_versus(*machine);
             if (!prev_in_vs && in_vs) {

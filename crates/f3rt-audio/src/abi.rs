@@ -227,7 +227,9 @@ pub extern "C" fn f3rt_audio_set_reset(asserted: bool) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn f3rt_audio_set_sound_bank(page: u32) {
-    guarded("f3rt_audio_set_sound_bank", |session| session.audio.set_sound_bank(page));
+    guarded("f3rt_audio_set_sound_bank", |session| {
+        session.audio.set_sound_bank(page)
+    });
 }
 
 #[unsafe(no_mangle)]
@@ -237,7 +239,9 @@ pub extern "C" fn f3rt_audio_advance(ticks: u32) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn f3rt_audio_finish_frame() {
-    guarded("f3rt_audio_finish_frame", |session| session.audio.finish_frame());
+    guarded("f3rt_audio_finish_frame", |session| {
+        session.audio.finish_frame()
+    });
 }
 
 #[unsafe(no_mangle)]
@@ -254,8 +258,7 @@ pub unsafe extern "C" fn f3rt_audio_render(
     max_frames: usize,
 ) -> usize {
     guarded("f3rt_audio_render", |session| {
-        let out =
-            unsafe { stereo_out_mut("f3rt_audio_render", interleaved_stereo, max_frames) };
+        let out = unsafe { stereo_out_mut("f3rt_audio_render", interleaved_stereo, max_frames) };
         session.audio.render(out, max_frames)
     })
 }
@@ -348,8 +351,20 @@ mod tests {
             (null, 16, rom.as_ptr(), 0, shared.as_mut_ptr()),
             (rom.as_ptr(), 16, rom.as_ptr(), 0, std::ptr::null_mut()),
             (rom.as_ptr(), 16, null, 4, shared.as_mut_ptr()),
-            (rom.as_ptr(), isize::MAX as usize + 1, rom.as_ptr(), 0, shared.as_mut_ptr()),
-            (rom.as_ptr(), 16, rom.as_ptr(), isize::MAX as usize + 1, shared.as_mut_ptr()),
+            (
+                rom.as_ptr(),
+                isize::MAX as usize + 1,
+                rom.as_ptr(),
+                0,
+                shared.as_mut_ptr(),
+            ),
+            (
+                rom.as_ptr(),
+                16,
+                rom.as_ptr(),
+                isize::MAX as usize + 1,
+                shared.as_mut_ptr(),
+            ),
         ];
         for (sound, sound_size, samples, sample_size, shared_ram) in cases {
             // SAFETY: every case is rejected before any pointer is read.
@@ -365,12 +380,26 @@ mod tests {
         let blank = [0u8; 16];
         // SAFETY: valid pointers and sizes; the empty sample ROM may be null.
         let status = unsafe {
-            f3rt_audio_init(blank.as_ptr(), 16, std::ptr::null(), 0, shared.as_mut_ptr(), 0)
+            f3rt_audio_init(
+                blank.as_ptr(),
+                16,
+                std::ptr::null(),
+                0,
+                shared.as_mut_ptr(),
+                0,
+            )
         };
         assert_eq!(status, F3RT_AUDIO_LAYOUT_MISMATCH);
         let rom = standard_rom();
         let status = unsafe {
-            f3rt_audio_init(rom.as_ptr(), rom.len(), std::ptr::null(), 0, shared.as_mut_ptr(), 0)
+            f3rt_audio_init(
+                rom.as_ptr(),
+                rom.len(),
+                std::ptr::null(),
+                0,
+                shared.as_mut_ptr(),
+                0,
+            )
         };
         assert_eq!(status, F3RT_AUDIO_UNSUPPORTED_ROM);
     }

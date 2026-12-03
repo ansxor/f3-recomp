@@ -12,23 +12,27 @@
 
 namespace f3rt {
 
-// The game-side frame driver: thin host façade over the Rust `rust_video::GameVideo`, keeping the
-// `Machine` and `VideoProbe` bindings.
+// The game-side frame driver: thin host façade over the `GameVideo` owned by the Rust `Machine`,
+// keeping the `VideoProbe` and snapshot-slot bindings.
 class GameVideo {
 public:
     explicit GameVideo(Machine &machine);
     GameVideo(Machine &machine, rust::Box<rust_video::RenderEnhancements> enhancements);
     GameVideo(const GameVideo &) = delete;
     GameVideo &operator=(const GameVideo &) = delete;
+    ~GameVideo();
     void reset();
     void render_frame();
-    void set_probe(VideoProbe *probe) { m_probe = probe; }
+    // After Machine::reset already reset the Rust video: refresh the host capture slot only.
+    void capture_fallback();
+    void set_probe(VideoProbe *probe);
+    void probe_enter(unsigned stage);
     void report(std::ostream &output) const;
 
     // The newest scanout snapshot. Overwritten in place at each VBSTART capture unless a capture
     // target is set.
     const SceneSnapshot &scene_snapshot() const;
-    void set_snapshot_target(SceneSnapshot *target) { m_snapshot_target = target; }
+    void set_snapshot_target(SceneSnapshot *target);
 
     // Oracle diagnostics: identical queries to the retired C++ decoders, answered from Rust.
     ScenePixel playfield_pixel(unsigned layer, int x, int y, bool flipped, bool alt = false) const;
@@ -37,19 +41,15 @@ public:
     std::vector<SceneSprite> sprite_snapshot() const;
     void raster_sprites(std::span<uint16_t> plane) const;
 
-    void materialize_native() const;
     size_t state_size() const;
-    void save_state(std::span<uint8_t> dst) const;
-    void load_state(std::span<const uint8_t> src);
+    void materialize_native() const;
 
 private:
-    friend class Machine;
-    SceneSnapshot &next_snapshot_slot();
+    SceneSnapshot &next_snapshot_slot() const;
+    uintptr_t handle() const;
 
     Machine &m_machine;
     VideoProbe *m_probe = nullptr;
-    rust::Box<rust_video::RenderEnhancements> m_enhancements;
-    rust::Box<rust_video::GameVideo> m_video;
     std::unique_ptr<SceneSnapshot> m_snapshot_storage;
     SceneSnapshot *m_snapshot_target = nullptr;
 };

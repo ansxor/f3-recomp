@@ -121,11 +121,6 @@ fn new_sprite_group_tracker(
 }
 
 impl SpriteGroupTracker {
-    /// The borrowed tracker another `f3rt-abi` module resolves sprite groups through.
-    pub(crate) fn inner(&self) -> &RTracker {
-        &self.0
-    }
-
     fn groups_active(&self) -> bool {
         self.0.groups_active()
     }

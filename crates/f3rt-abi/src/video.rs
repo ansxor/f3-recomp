@@ -372,6 +372,41 @@ mod ffi {
         fn text_pixel(&self, x: i32, y: i32, flipped: bool) -> ScenePixel;
         fn raster_sprites(&self, assets: &GraphicsAssets, plane: &mut [u16]);
         fn sprite_list(&self, out: &mut [SceneSprite]) -> usize;
+
+        // Free functions over a machine-owned `GameVideo` handle. C++ keeps the video inside
+        // `rust_machine::Machine`; the façade reborrows it for the duration of each query.
+        fn release_render_enhancements(enhancements: Box<RenderEnhancements>) -> usize;
+        fn game_video_reset(handle: usize, assets: &GraphicsAssets);
+        fn game_video_report(handle: usize) -> String;
+        fn game_video_row(handle: usize, screen_y: u32) -> SceneRow;
+        fn game_video_playfield_pixel(
+            handle: usize,
+            layer: u32,
+            x: i32,
+            y: i32,
+            flipped: bool,
+            assets: &GraphicsAssets,
+            alt: bool,
+        ) -> ScenePixel;
+        fn game_video_text_pixel(handle: usize, x: i32, y: i32, flipped: bool) -> ScenePixel;
+        fn game_video_raster_sprites(handle: usize, assets: &GraphicsAssets, plane: &mut [u16]);
+        fn game_video_sprite_list(handle: usize, out: &mut [SceneSprite]) -> usize;
+        fn game_video_state_size(handle: usize) -> usize;
+        fn game_video_save_state(
+            handle: usize,
+            dst: &mut [u8],
+            assets: &GraphicsAssets,
+        ) -> Result<()>;
+        fn game_video_load_state(
+            handle: usize,
+            src: &[u8],
+            target: &mut SceneSnapshot,
+        ) -> Result<()>;
+        fn game_video_materialize_native(
+            handle: usize,
+            assets: &GraphicsAssets,
+            target: &SceneSnapshot,
+        );
     }
 
     extern "Rust" {
@@ -991,10 +1026,10 @@ fn groups_view<'a>(tracker: usize, ram: &'a [u8], rom: &'a [u8]) -> Option<Sprit
     if tracker == 0 {
         return None;
     }
-    // SAFETY: C++ passes the heap address of a `sprites::SpriteGroupTracker` that outlives this
-    // call; the pointer is only reborrowed for the duration of the frame.
-    let tracker = unsafe { &*(tracker as *const crate::sprites::SpriteGroupTracker) };
-    Some(SpriteGroupsView::new(tracker.inner(), ram, rom))
+    // SAFETY: the machine owns the tracker for at least this call; the pointer is only
+    // reborrowed for the duration of the frame.
+    let tracker = unsafe { &*(tracker as *const f3rt_sprites::groups::SpriteGroupTracker) };
+    Some(SpriteGroupsView::new(tracker, ram, rom))
 }
 
 pub struct RenderEnhancements {
@@ -1225,6 +1260,111 @@ impl GameVideo {
         }
         count
     }
+}
+
+impl RenderEnhancements {
+    /// Move the configured pipeline into a machine-owned `GameVideo`.
+    pub(crate) fn into_inner(self) -> REnhancements {
+        self.inner
+    }
+}
+
+/// Transfer a configured enhancement pipeline to the machine as an opaque handle. The machine
+/// consumes it exactly once through `rust_machine::Machine::install_video`.
+fn release_render_enhancements(enhancements: Box<RenderEnhancements>) -> usize {
+    Box::into_raw(enhancements) as usize
+}
+
+fn video_at(handle: usize) -> &'static RGameVideo {
+    // SAFETY: `handle` is `Machine::game_video_handle` for a video that lives until the C++
+    // façade clears it; every caller runs before that.
+    unsafe { &*(handle as *const RGameVideo) }
+}
+
+fn video_at_mut(handle: usize) -> &'static mut RGameVideo {
+    // SAFETY: exclusive for the duration of the call; C++ never holds a second borrow.
+    unsafe { &mut *(handle as *mut RGameVideo) }
+}
+
+fn game_video_reset(handle: usize, assets: &GraphicsAssets) {
+    video_at_mut(handle).reset(&assets.inner);
+}
+
+fn game_video_report(handle: usize) -> String {
+    let mut out = String::new();
+    video_at(handle).report(&mut out);
+    out
+}
+
+fn game_video_row(handle: usize, screen_y: u32) -> ffi::SceneRow {
+    out_scene_row(video_at(handle).lines().row(screen_y as usize))
+}
+
+fn game_video_playfield_pixel(
+    handle: usize,
+    layer: u32,
+    x: i32,
+    y: i32,
+    flipped: bool,
+    assets: &GraphicsAssets,
+    alt: bool,
+) -> ffi::ScenePixel {
+    out_scene_pixel(video_at(handle).tiles().playfield_pixel(
+        layer as usize,
+        x,
+        y,
+        flipped,
+        assets.inner.playfield_tiles(),
+        alt,
+    ))
+}
+
+fn game_video_text_pixel(handle: usize, x: i32, y: i32, flipped: bool) -> ffi::ScenePixel {
+    out_scene_pixel(video_at(handle).text().pixel(x, y, flipped, false))
+}
+
+fn game_video_raster_sprites(handle: usize, assets: &GraphicsAssets, plane: &mut [u16]) {
+    plane.fill(0);
+    let video = video_at(handle);
+    let seed = video.sprites().trail_seed();
+    let count = seed.len().min(plane.len());
+    plane[..count].copy_from_slice(&seed[..count]);
+    video
+        .sprites()
+        .raster(assets.inner.sprite_tiles(), plane, RVOptions::default());
+}
+
+fn game_video_sprite_list(handle: usize, out: &mut [ffi::SceneSprite]) -> usize {
+    let sprites = video_at(handle).sprites().sprites();
+    let count = sprites.len().min(out.len());
+    for (dst, src) in out.iter_mut().zip(sprites.iter()).take(count) {
+        *dst = out_scene_sprite(src);
+    }
+    count
+}
+
+fn game_video_state_size(handle: usize) -> usize {
+    video_at(handle).state_size()
+}
+
+fn game_video_save_state(
+    handle: usize,
+    dst: &mut [u8],
+    assets: &GraphicsAssets,
+) -> Result<(), String> {
+    video_at_mut(handle).save_state(dst, &assets.inner)
+}
+
+fn game_video_load_state(
+    handle: usize,
+    src: &[u8],
+    target: &mut SceneSnapshot,
+) -> Result<(), String> {
+    video_at_mut(handle).load_state(src, Some(&mut target.inner))
+}
+
+fn game_video_materialize_native(handle: usize, assets: &GraphicsAssets, target: &SceneSnapshot) {
+    video_at_mut(handle).materialize_native_from(&assets.inner, Some(&target.inner));
 }
 
 pub struct GpuMotionHistory {

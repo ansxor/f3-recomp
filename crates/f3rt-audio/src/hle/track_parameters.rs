@@ -37,7 +37,9 @@ pub struct TrackParameters {
 
 impl Default for TrackParameters {
     fn default() -> Self {
-        TrackParameters { bytes: [0; at::SIZE] }
+        TrackParameters {
+            bytes: [0; at::SIZE],
+        }
     }
 }
 
@@ -279,7 +281,13 @@ mod tests {
     #[test]
     fn notes_are_suppressed_only_with_both_flag_bits() {
         let mut p = TrackParameters::default();
-        for (flags, suppressed) in [(0x00, false), (0x10, false), (0x20, false), (0x30, true), (0x7f, true)] {
+        for (flags, suppressed) in [
+            (0x00, false),
+            (0x10, false),
+            (0x20, false),
+            (0x30, true),
+            (0x7f, true),
+        ] {
             p.set_byte(at::flags, flags);
             assert_eq!(p.notes_suppressed(), suppressed, "flags {flags:#x}");
         }
@@ -300,7 +308,10 @@ mod tests {
         let mut p = TrackParameters::default();
         p.set_volume(0x70);
         p.set_pan(0x81);
-        assert_eq!((p.byte(at::volume_record), p.byte(at::pan_record)), (0x70, 0x81));
+        assert_eq!(
+            (p.byte(at::volume_record), p.byte(at::pan_record)),
+            (0x70, 0x81)
+        );
         assert_eq!(p.signed_pan(), -127);
     }
 }

@@ -170,9 +170,10 @@ impl Envelope {
         for i in 0..4u32 {
             self.levels[i as usize] = (i32::from(patch.level(i)) * scale) as u16;
         }
-        let key_scale = -(i32::from(s16(
-            ((i32::from(effective_key) - 64) * i32::from(patch.key_rate()) * 18) as u32,
-        )) >> 6);
+        let key_scale = -(i32::from(s16(((i32::from(effective_key) - 64)
+            * i32::from(patch.key_rate())
+            * 18) as u32))
+            >> 6);
         let velocity_rate = (i32::from(patch.velocity_attack()) * 9 * i32::from(velocity)) >> 7;
         self.rates[0] = (i32::from(patch.rate(0)) - velocity_rate).clamp(0, 99) as u8;
         self.rates[1] = (i32::from(patch.rate(1)) + key_scale).clamp(0, 99) as u8;
@@ -202,7 +203,9 @@ impl Envelope {
     pub fn start_direct_release(&mut self, release_rate: u32, bank: &SoundBank) {
         self.done = false;
         self.position &= 0xffff0000;
-        let rate = s16(u32::from(bank.rom.read_u16(bank.layout.rate_table + 2 * release_rate)));
+        let rate = s16(u32::from(
+            bank.rom.read_u16(bank.layout.rate_table + 2 * release_rate),
+        ));
         self.slope = wrap_product(-i64::from(0x7f00) * i64::from(rate) * 2);
         self.target = Envelope::encode_target(0, self.slope);
         self.stage = 4;
@@ -417,7 +420,8 @@ impl Voice {
     pub const amplitude_envelope: u32 = EnvelopeRole::Amplitude as u32;
 
     fn started_patch(&self) -> Patch {
-        self.patch.expect("a voice runs only after its note named a patch")
+        self.patch
+            .expect("a voice runs only after its note named a patch")
     }
 
     pub fn initialize(
@@ -434,14 +438,20 @@ impl Voice {
     }
 
     pub fn apply_parameters(&mut self, mode: ParameterUpdate, bank: &SoundBank, track: &Track) {
-        self.started_patch().apply_parameters(self, mode, bank, track);
+        self.started_patch()
+            .apply_parameters(self, mode, bank, track);
     }
 
     pub fn retarget(&mut self, kernel: i32, program: &Program, bank: &SoundBank) {
         self.started_patch().retarget(self, kernel, program, bank);
     }
 
-    pub fn step(&mut self, noise: &mut NoiseState, bank: &SoundBank, track: &Track) -> EnvelopeTick {
+    pub fn step(
+        &mut self,
+        noise: &mut NoiseState,
+        bank: &SoundBank,
+        track: &Track,
+    ) -> EnvelopeTick {
         self.started_patch().step(self, noise, bank, track)
     }
 
@@ -469,7 +479,11 @@ impl Voice {
     /// a loop to wrap into.
     pub fn advance_position(&mut self) -> SampleAdvance {
         let length = self.end - self.start;
-        self.position += if self.reverse { -self.increment } else { self.increment };
+        self.position += if self.reverse {
+            -self.increment
+        } else {
+            self.increment
+        };
         if !self.reverse && self.position > self.end {
             if !self.r#loop || length <= 0.0 {
                 return SampleAdvance::Ended;
@@ -518,7 +532,9 @@ impl Voice {
             return;
         }
         let difference = i32::from(destination.wrapping_sub(self.glide_target));
-        let rate = s16(u32::from(bank.rom.read_u16(bank.layout.rate_table + 2 * rate_index)));
+        let rate = s16(u32::from(
+            bank.rom.read_u16(bank.layout.rate_table + 2 * rate_index),
+        ));
         self.glide = s16(((i64::from(difference) * i64::from(rate) * 2) >> 16) as u32);
         if self.glide == 0 {
             self.glide_target = destination;
@@ -545,7 +561,9 @@ impl Voice {
             ModSource::Lfo => self.lfo,
             ModSource::PitchEnvelope => self.envelope[Voice::pitch_envelope as usize].level(),
             ModSource::FilterEnvelope => self.envelope[Voice::filter_envelope as usize].level(),
-            ModSource::AmplitudeEnvelope => self.envelope[Voice::amplitude_envelope as usize].level(),
+            ModSource::AmplitudeEnvelope => {
+                self.envelope[Voice::amplitude_envelope as usize].level()
+            }
             ModSource::Random => self.random,
             ModSource::PreviousRandom => self.onset_random,
             ModSource::Velocity => s16(u32::from(self.owner.velocity) * 257),
@@ -571,9 +589,12 @@ impl Voice {
             .lfo_phase
             .wrapping_add(bank.phase_rates[usize::from(layer.lfo_rate())]);
         let wave = (u32::from(layer.lfo_wave()) << 8) | u32::from(self.lfo_phase >> 8);
-        let selected = i32::from(self.lfo_depth) + i32::from(self.modulation(layer.lfo_source(), track));
+        let selected =
+            i32::from(self.lfo_depth) + i32::from(self.modulation(layer.lfo_source(), track));
         let depth = selected.clamp(0, 32767);
-        let shape = i32::from(s8(u32::from(bank.rom.read_byte(bank.layout.lfo_wave_table + wave))));
+        let shape = i32::from(s8(u32::from(
+            bank.rom.read_byte(bank.layout.lfo_wave_table + wave),
+        )));
         self.lfo = s16(((depth * shape) >> 7) as u32);
     }
 

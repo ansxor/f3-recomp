@@ -3,16 +3,16 @@ use std::sync::Arc;
 use crate::hle::command::{Command, CommandPacket};
 use crate::hle::driver_layout::DriverLayout;
 use crate::hle::events::{
-    EffectEvent, Event, NoteOnEvent, ReleaseKeyEvent, TrackEvent, NO_PROGRAM, SONG_SLOTS,
-    TRACK_COUNT,
+    EffectEvent, Event, NO_PROGRAM, NoteOnEvent, ReleaseKeyEvent, SONG_SLOTS, TRACK_COUNT,
+    TrackEvent,
 };
 use crate::hle::mailbox::Mailbox;
 use crate::hle::pulse_timer::PulseTimer;
 use crate::hle::rom_view::{BOOT_BANK, RomView};
 use crate::hle::sequence_bank::{
-    SequenceBank, StreamEvent, EV_CONTROLLER_MAX, EV_CONTROLLER_MIN, EV_DELAY, EV_END,
-    EV_NOTE_LONG_MAX, EV_NOTE_SHORT_MAX, EV_NOTIFICATION, EV_PROGRAM_SELECTOR, EV_SPECIAL_TRACK_DA,
-    EV_SPECIAL_TRACK_DB, MAX_ARRANGEMENT_PHASES, SEQ_FLAG_LOOP,
+    EV_CONTROLLER_MAX, EV_CONTROLLER_MIN, EV_DELAY, EV_END, EV_NOTE_LONG_MAX, EV_NOTE_SHORT_MAX,
+    EV_NOTIFICATION, EV_PROGRAM_SELECTOR, EV_SPECIAL_TRACK_DA, EV_SPECIAL_TRACK_DB,
+    MAX_ARRANGEMENT_PHASES, SEQ_FLAG_LOOP, SequenceBank, StreamEvent,
 };
 use crate::hle::track_parameters::TrackParameters;
 use crate::hle::track_service::{Track, TrackService, TrackStatus};
@@ -198,7 +198,14 @@ impl Context<'_> {
         self.tracks.release_notes(sequence, self.tick, self.mailbox);
     }
 
-    fn note_on(&mut self, state: &SongState, sequence: u8, track: u8, note: Note, transposed: bool) {
+    fn note_on(
+        &mut self,
+        state: &SongState,
+        sequence: u8,
+        track: u8,
+        note: Note,
+        transposed: bool,
+    ) {
         let t = self.tracks.track(sequence, track);
         if !t.is_live() || t.config.program == NO_PROGRAM {
             return;
@@ -210,7 +217,12 @@ impl Context<'_> {
     }
 
     fn enqueue_note_transition(&mut self, sequence: u8, track: u8, note: Note, kernel_key: u8) {
-        let previous_key = self.tracks.track(sequence, track).config.parameters.previous_key();
+        let previous_key = self
+            .tracks
+            .track(sequence, track)
+            .config
+            .parameters
+            .previous_key();
         let event = NoteOnEvent {
             instance: note.instance,
             tick: self.tick,
@@ -223,7 +235,9 @@ impl Context<'_> {
             previous_key,
         };
         self.mailbox.push(Event::NoteOn(event));
-        self.push_track(TrackEvent::previous_key(self.tick, sequence, track, kernel_key));
+        self.push_track(TrackEvent::previous_key(
+            self.tick, sequence, track, kernel_key,
+        ));
     }
 
     fn stream_control(&mut self, sequence: u8, track: u8, event: &StreamEvent, silent: bool) {
@@ -233,11 +247,15 @@ impl Context<'_> {
         if (EV_CONTROLLER_MIN..EV_CONTROLLER_MAX).contains(&op) {
             if !silent {
                 let index = op - EV_CONTROLLER_MIN;
-                self.push_track(TrackEvent::controller(self.tick, sequence, track, index, value));
+                self.push_track(TrackEvent::controller(
+                    self.tick, sequence, track, index, value,
+                ));
             }
         } else if op == EV_PROGRAM_SELECTOR {
             if !silent {
-                self.push_track(TrackEvent::program_selector(self.tick, sequence, track, value));
+                self.push_track(TrackEvent::program_selector(
+                    self.tick, sequence, track, value,
+                ));
             }
         } else if op == EV_SPECIAL_TRACK_DA || op == EV_SPECIAL_TRACK_DB {
             panic!("HLE special-track control absent from supplied data");
@@ -304,15 +322,22 @@ impl Sequencer {
         mailbox: &mut Mailbox,
         tracks: &mut TrackService,
     ) {
-        let mut cx = Context { tick, mailbox, tracks };
+        let mut cx = Context {
+            tick,
+            mailbox,
+            tracks,
+        };
         match *packet.command() {
             Command::EffectPreset(c) => {
                 if c.preset < EFFECT_PRESET_COUNT {
-                    cx.mailbox.push(Event::Effect(EffectEvent::preset(tick, c.preset)));
+                    cx.mailbox
+                        .push(Event::Effect(EffectEvent::preset(tick, c.preset)));
                 }
             }
             Command::EffectParameter(c) => {
-                cx.mailbox.push(Event::Effect(EffectEvent::parameter(tick, c.index, c.value)));
+                cx.mailbox.push(Event::Effect(EffectEvent::parameter(
+                    tick, c.index, c.value,
+                )));
             }
             Command::Ignored(_) => {}
             addressed => self.dispatch_addressed(addressed, instance, &mut cx),
@@ -327,11 +352,23 @@ impl Sequencer {
         mailbox: &mut Mailbox,
         tracks: &mut TrackService,
     ) {
-        self.tick_sequence(sequence, false, &mut Context { tick, mailbox, tracks });
+        self.tick_sequence(
+            sequence,
+            false,
+            &mut Context {
+                tick,
+                mailbox,
+                tracks,
+            },
+        );
     }
 
     pub fn reset(&mut self, tick: u64, mailbox: &mut Mailbox, tracks: &mut TrackService) {
-        let mut cx = Context { tick, mailbox, tracks };
+        let mut cx = Context {
+            tick,
+            mailbox,
+            tracks,
+        };
         for id in 0..SONG_SLOTS as u8 {
             self.stop_sequence(id, &mut cx);
         }
@@ -385,8 +422,16 @@ impl Sequencer {
         }
     }
 
-    fn execute_sequence_command(&mut self, command: Command, id: u8, instance: u64, cx: &mut Context) {
-        let selection = command.sequence_ref().is_some_and(|sequence| sequence.selection);
+    fn execute_sequence_command(
+        &mut self,
+        command: Command,
+        id: u8,
+        instance: u64,
+        cx: &mut Context,
+    ) {
+        let selection = command
+            .sequence_ref()
+            .is_some_and(|sequence| sequence.selection);
         if selection && self.bank.song(id).is_arranged() {
             if command.is_start() {
                 self.stop_selected_child(id, cx);
@@ -454,7 +499,9 @@ impl Sequencer {
                 let rom = RomView::with_image(Arc::clone(&self.rom), self.current_bank);
                 let multiplier =
                     rom.read_u16(self.layout.rate_table + u32::from(c.rate_index) * 2) as i16;
-                cx.push_track(TrackEvent::sequence_fade(cx.tick, id, c.start, c.target, multiplier));
+                cx.push_track(TrackEvent::sequence_fade(
+                    cx.tick, id, c.start, c.target, multiplier,
+                ));
             }
             _ => self.execute_track_command(command, id, instance, cx),
         }
@@ -527,7 +574,8 @@ impl Sequencer {
         let rate = u16::from(song.rate);
         self.state[usize::from(id)] = SongState::started(rate, phase);
         // An ordinary start never interprets the selection list in the arrangement stream.
-        cx.tracks.start_sequence(id, &song.initial, cx.tick, cx.mailbox);
+        cx.tracks
+            .start_sequence(id, &song.initial, cx.tick, cx.mailbox);
         self.beats[usize::from(id)].reset();
         self.beats[usize::from(id)].set_step(u32::from(rate));
         self.initialize_tracks(id, id, cx);
@@ -556,9 +604,14 @@ impl Sequencer {
             track.cursor = 0;
             track.countdown = 1;
 
-            let can_stream =
-                track.physical != 0 && !song.music(index).is_empty() && track.config.program != NO_PROGRAM;
-            track.status = if can_stream { TrackStatus::Streaming } else { TrackStatus::Inactive };
+            let can_stream = track.physical != 0
+                && !song.music(index).is_empty()
+                && track.config.program != NO_PROGRAM;
+            track.status = if can_stream {
+                TrackStatus::Streaming
+            } else {
+                TrackStatus::Inactive
+            };
             if track.is_live() {
                 cx.push_track(TrackEvent::refresh(cx.tick, owner, t));
             }
@@ -588,7 +641,9 @@ impl Sequencer {
     }
 
     fn selected_child(&self, id: u8) -> u8 {
-        self.bank.song(id).selected_child(self.state[usize::from(id)].phase)
+        self.bank
+            .song(id)
+            .selected_child(self.state[usize::from(id)].phase)
     }
 
     fn stop_selected_child(&mut self, id: u8, cx: &mut Context) {
@@ -619,7 +674,9 @@ impl Sequencer {
                 .filter(|&phase| usize::from(phase) <= max_phase)
                 .filter(|&phase| list[usize::from(phase) - 1].opcode != EV_END);
             let Some(phase) = playable else {
-                let last_marker = list.iter().rposition(|e| e.is_arrangement() && e.is_loop_marker());
+                let last_marker = list
+                    .iter()
+                    .rposition(|e| e.is_arrangement() && e.is_loop_marker());
                 s.phase = last_marker
                     .and_then(|n| u8::try_from(n + 1).ok())
                     .filter(|&p| usize::from(p) <= MAX_ARRANGEMENT_PHASES)
@@ -776,8 +833,8 @@ mod tests {
     use crate::hle::driver_layout::STANDARD;
     use crate::hle::events::TrackEventKind;
     use crate::hle::sequence_bank::{
-        ARRANGEMENT_LOOP_MARKER, ARRANGEMENT_STREAM_INDEX, EV_ARRANGEMENT, FIRST_MUSIC_STREAM_INDEX,
-        SongData, TrackData,
+        ARRANGEMENT_LOOP_MARKER, ARRANGEMENT_STREAM_INDEX, EV_ARRANGEMENT,
+        FIRST_MUSIC_STREAM_INDEX, SongData, TrackData,
     };
     use crate::hle::track_service::TrackConfig;
 
@@ -788,13 +845,25 @@ mod tests {
     const ABSENT: u8 = 5;
 
     fn end_event() -> StreamEvent {
-        StreamEvent { opcode: EV_END, ..StreamEvent::default() }
+        StreamEvent {
+            opcode: EV_END,
+            ..StreamEvent::default()
+        }
     }
 
     fn playable_song(rate: u8) -> SongData {
-        let mut song = SongData { present: true, rate, ..SongData::default() };
-        song.initial[0] = TrackConfig { program: 0, ..TrackConfig::default() };
-        song.tracks[FIRST_MUSIC_STREAM_INDEX] = TrackData { events: vec![end_event()] };
+        let mut song = SongData {
+            present: true,
+            rate,
+            ..SongData::default()
+        };
+        song.initial[0] = TrackConfig {
+            program: 0,
+            ..TrackConfig::default()
+        };
+        song.tracks[FIRST_MUSIC_STREAM_INDEX] = TrackData {
+            events: vec![end_event()],
+        };
         song
     }
 
@@ -815,7 +884,10 @@ mod tests {
     }
 
     fn arranged_song(entries: impl IntoIterator<Item = StreamEvent>) -> SongData {
-        let mut song = SongData { present: true, ..SongData::default() };
+        let mut song = SongData {
+            present: true,
+            ..SongData::default()
+        };
         let mut events: Vec<StreamEvent> = entries.into_iter().collect();
         events.push(end_event());
         song.tracks[ARRANGEMENT_STREAM_INDEX] = TrackData { events };
@@ -845,7 +917,10 @@ mod tests {
 
     impl Services {
         fn new() -> Services {
-            Services { mailbox: Mailbox::new(), tracks: Box::new(TrackService::new()) }
+            Services {
+                mailbox: Mailbox::new(),
+                tracks: Box::new(TrackService::new()),
+            }
         }
 
         fn send(&mut self, sequencer: &mut Sequencer, command: Command) {
@@ -866,26 +941,52 @@ mod tests {
     }
 
     fn id(id: u8) -> SequenceRef {
-        SequenceRef { id, selection: false }
+        SequenceRef {
+            id,
+            selection: false,
+        }
     }
 
     fn arrangement_start(id: u8) -> Command {
-        Command::SequenceStart(SequenceStart { sequence: SequenceRef { id, selection: true } })
+        Command::SequenceStart(SequenceStart {
+            sequence: SequenceRef {
+                id,
+                selection: true,
+            },
+        })
     }
 
     #[test]
     fn carry_holds_the_tempo_only_when_it_was_overridden() {
         let mut state = SongState::started(90, 0);
         state.selected = 7;
-        assert_eq!(state.carry(), ArrangementCarry { selected: 7, rate_override: None });
+        assert_eq!(
+            state.carry(),
+            ArrangementCarry {
+                selected: 7,
+                rate_override: None
+            }
+        );
         state.override_rate(120);
-        assert_eq!(state.carry(), ArrangementCarry { selected: 7, rate_override: Some(120) });
+        assert_eq!(
+            state.carry(),
+            ArrangementCarry {
+                selected: 7,
+                rate_override: Some(120)
+            }
+        );
     }
 
     #[test]
     fn a_finished_child_hands_its_mix_and_tempo_override_to_the_next_child() {
         let mut sequencer = sequencer([
-            (PARENT, arranged_song([playlist_entry(FIRST_CHILD, 1), playlist_entry(SECOND_CHILD, 1)])),
+            (
+                PARENT,
+                arranged_song([
+                    playlist_entry(FIRST_CHILD, 1),
+                    playlist_entry(SECOND_CHILD, 1),
+                ]),
+            ),
             (FIRST_CHILD, playable_song(100)),
             (SECOND_CHILD, playable_song(100)),
         ]);
@@ -896,10 +997,19 @@ mod tests {
         assert!(sequencer.state[usize::from(FIRST_CHILD)].is_active());
         assert!(!sequencer.state[usize::from(SECOND_CHILD)].is_active());
 
-        services.send(&mut sequencer, Command::SequenceRate(SequenceRate { sequence: id(FIRST_CHILD), rate: 77 }));
         services.send(
             &mut sequencer,
-            Command::SequenceVolume(SequenceVolume { sequence: id(FIRST_CHILD), volume: 40 }),
+            Command::SequenceRate(SequenceRate {
+                sequence: id(FIRST_CHILD),
+                rate: 77,
+            }),
+        );
+        services.send(
+            &mut sequencer,
+            Command::SequenceVolume(SequenceVolume {
+                sequence: id(FIRST_CHILD),
+                volume: 40,
+            }),
         );
         services.settle();
 
@@ -919,7 +1029,10 @@ mod tests {
     fn seeking_an_absent_slot_does_nothing() {
         let mut sequencer = sequencer([]);
         let mut services = Services::new();
-        let seek = SequenceSeek { sequence: id(ABSENT), position: 16 };
+        let seek = SequenceSeek {
+            sequence: id(ABSENT),
+            position: 16,
+        };
         services.send(&mut sequencer, Command::SequenceSeek(seek));
         assert!(services.settle().is_empty());
         assert!(!sequencer.state[usize::from(ABSENT)].is_active());
@@ -929,9 +1042,15 @@ mod tests {
     fn seeking_a_present_slot_starts_it_and_parks_it_at_the_end() {
         let mut sequencer = sequencer([(SOLO, playable_song(100))]);
         let mut services = Services::new();
-        let seek = SequenceSeek { sequence: id(SOLO), position: 4 };
+        let seek = SequenceSeek {
+            sequence: id(SOLO),
+            position: 4,
+        };
         services.send(&mut sequencer, Command::SequenceSeek(seek));
-        assert_eq!(sequencer.state[usize::from(SOLO)].status, SequenceStatus::Parked);
+        assert_eq!(
+            sequencer.state[usize::from(SOLO)].status,
+            SequenceStatus::Parked
+        );
     }
 
     fn controller_events(events: &[Event]) -> Vec<(u8, u8)> {
@@ -951,7 +1070,10 @@ mod tests {
     fn controllers_beyond_the_track_record_are_ignored() {
         let mut sequencer = sequencer([(SOLO, playable_song(100))]);
         let mut services = Services::new();
-        services.send(&mut sequencer, Command::SequenceStart(SequenceStart { sequence: id(SOLO) }));
+        services.send(
+            &mut sequencer,
+            Command::SequenceStart(SequenceStart { sequence: id(SOLO) }),
+        );
         services.settle();
 
         let last_valid = (0..=u8::MAX)
@@ -959,12 +1081,25 @@ mod tests {
             .last()
             .unwrap();
         for index in [last_valid + 1, u8::MAX] {
-            let command = TrackController { sequence: id(SOLO), track: 1, index, value: 5 };
+            let command = TrackController {
+                sequence: id(SOLO),
+                track: 1,
+                index,
+                value: 5,
+            };
             services.send(&mut sequencer, Command::TrackController(command));
-            assert!(controller_events(&services.settle()).is_empty(), "index {index}");
+            assert!(
+                controller_events(&services.settle()).is_empty(),
+                "index {index}"
+            );
         }
 
-        let command = TrackController { sequence: id(SOLO), track: 1, index: last_valid, value: 5 };
+        let command = TrackController {
+            sequence: id(SOLO),
+            track: 1,
+            index: last_valid,
+            value: 5,
+        };
         services.send(&mut sequencer, Command::TrackController(command));
         let queued = controller_events(&services.settle());
         assert_eq!(queued, vec![(last_valid, 5)]);
@@ -972,9 +1107,16 @@ mod tests {
 
     fn long_playlist(entries: usize, marker_at: Option<usize>) -> Sequencer {
         let playlist = (0..entries).map(|n| {
-            if Some(n) == marker_at { loop_marker() } else { playlist_entry(FIRST_CHILD, 1) }
+            if Some(n) == marker_at {
+                loop_marker()
+            } else {
+                playlist_entry(FIRST_CHILD, 1)
+            }
         });
-        sequencer([(PARENT, arranged_song(playlist)), (FIRST_CHILD, playable_song(100))])
+        sequencer([
+            (PARENT, arranged_song(playlist)),
+            (FIRST_CHILD, playable_song(100)),
+        ])
     }
 
     #[test]
@@ -983,7 +1125,11 @@ mod tests {
         let mut sequencer = long_playlist(longest, None);
         let mut services = Services::new();
         sequencer.state[usize::from(PARENT)].phase = u8::try_from(longest).unwrap();
-        let mut cx = Context { tick: 0, mailbox: &mut services.mailbox, tracks: &mut services.tracks };
+        let mut cx = Context {
+            tick: 0,
+            mailbox: &mut services.mailbox,
+            tracks: &mut services.tracks,
+        };
         assert_eq!(sequencer.advance_arrangement(PARENT, None, &mut cx), 0);
         assert_eq!(sequencer.state[usize::from(PARENT)].phase, 0);
     }
@@ -993,8 +1139,15 @@ mod tests {
         let mut sequencer = long_playlist(3, Some(0));
         let mut services = Services::new();
         sequencer.state[usize::from(PARENT)].phase = u8::MAX;
-        let mut cx = Context { tick: 0, mailbox: &mut services.mailbox, tracks: &mut services.tracks };
-        assert_eq!(sequencer.advance_arrangement(PARENT, None, &mut cx), FIRST_CHILD);
+        let mut cx = Context {
+            tick: 0,
+            mailbox: &mut services.mailbox,
+            tracks: &mut services.tracks,
+        };
+        assert_eq!(
+            sequencer.advance_arrangement(PARENT, None, &mut cx),
+            FIRST_CHILD
+        );
         assert_eq!(sequencer.state[usize::from(PARENT)].phase, 2);
     }
 }

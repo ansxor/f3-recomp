@@ -15,12 +15,17 @@ use f3rt_audio::hle::driver_layout::DriverLayout;
 use f3rt_audio::hle::events::SAMPLE_RATE;
 use f3rt_audio::memory_map::SHARED_RAM_SIZE as AUDIO_SHARED_RAM_SIZE;
 use f3rt_eeprom::{Eeprom, FILE_BYTES, LoadError, STATE_BYTES};
-use f3rt_sprites::groups::{CpuRegs, SpriteGroupTracker};
+use f3rt_sprites::groups::{
+    CpuRegs, SpriteGroupReset, SpriteGroupTable, SpriteGroupTracker, SpriteGroupWrite,
+};
 use f3rt_sprites::presentation::MachineRam;
 use f3rt_video::GraphicsAssets;
 use f3rt_video::config::{NATIVE_WIDTH, VideoConfig};
 use f3rt_video::decode::SpritePresentation;
-use f3rt_video::game::{GameVideo, VideoRam};
+use f3rt_video::game::enhancements::SpriteGroupsView;
+use f3rt_video::game::scene_snapshot::SceneSnapshot;
+use f3rt_video::game::video::FrameSpritePresentation;
+use f3rt_video::game::{GameVideo, SpriteEnhancements, VideoRam, VideoStage};
 
 use crate::cpu_abi::{
     F3Block, F3Cpu, F3ExcludedRange, F3RamCodeRange, c_string, f3_cc_flush, f3_set_sr,
@@ -41,8 +46,26 @@ pub const IRQ3_DELAY: u64 = 10_000;
 /// Instructions the CPU may run between device events before the scheduler forces the next one.
 pub const SLICE_STEPS: u64 = 200_000;
 
-/// Tool-only scanout at VBSTART, when no `GameVideo` is installed.
-pub type ScanoutCallback = Box<dyn FnMut(&mut [u32])>;
+#[cfg(feature = "profile_slim")]
+unsafe extern "C" {
+    /// `runtime/debug/profile.cpp`: records a cold main/sound region hit, then aborts.
+    fn f3_profile_cold_abort(region: u32, crc: u32, address: u32);
+}
+
+/// Tool-only scanout at VBSTART, when no `GameVideo` is installed. C++ installs a trampoline so
+/// the host callback stays its `std::function`, never an opaque trait object across the ABI.
+#[derive(Clone, Copy)]
+pub struct ScanoutCallback {
+    pub function: unsafe extern "C" fn(*mut c_void, *mut u32, usize),
+    pub userdata: *mut c_void,
+}
+
+/// Pipeline-stage observer installed by the C++ `VideoProbe`.
+#[derive(Clone, Copy)]
+pub struct VideoProbeCallback {
+    pub function: unsafe extern "C" fn(*mut c_void, u8),
+    pub userdata: *mut c_void,
+}
 
 /// Number of 4 KiB ROM pages in the native lookup table.
 const PAGE_COUNT: usize = (ROM_END as usize) / 0x1000;
@@ -187,6 +210,10 @@ pub struct MachineState {
     /// Host-only per-slot writer attribution (one PC per 16-byte sprite RAM entry); never serialized.
     pub sprite_writers: Option<Box<[u32; 0x1000]>>,
     pub game_video: Option<GameVideo>,
+    /// External capture slot installed by the C++ `GameVideo::set_snapshot_target`, or null.
+    pub snapshot_target: *mut SceneSnapshot,
+    /// Pipeline-stage probe installed by the C++ `GameVideo::set_probe`, or null.
+    pub video_probe: Option<VideoProbeCallback>,
     pub sound_bankswitch: bool,
     pub inputs: [u32; 6],
     /// EEPROMIN: service/test, four coins, active low.
@@ -334,6 +361,8 @@ impl Machine {
             sprites: None,
             sprite_writers: None,
             game_video: None,
+            snapshot_target: ptr::null_mut(),
+            video_probe: None,
             sound_bankswitch,
             inputs,
             system_inputs: 0xff,
@@ -401,13 +430,100 @@ impl MachineState {
 
     /// Observing native scanout materializes a retained GPU-presented frame.
     pub fn native_pixels(&mut self) -> &[u32] {
+        let target = self.snapshot_target;
         if let Some(video) = self.game_video.as_mut() {
-            video.materialize_native(&self.graphics_assets);
+            // SAFETY: a non-null target is the C++ slot that outlives every call until it is
+            // replaced or cleared, exactly as the retired C++ `GameVideo` required.
+            let capture = if target.is_null() {
+                None
+            } else {
+                Some(unsafe { &*target })
+            };
+            video.materialize_native_from(&self.graphics_assets, capture);
             let source = video.native_pixels();
             let count = self.pixels.len().min(source.len());
             self.pixels[..count].copy_from_slice(&source[..count]);
         }
         &self.pixels
+    }
+
+    /// Install (or replace) the game video. `None` clears it.
+    pub fn install_game_video(
+        &mut self,
+        video: VideoConfig,
+        enhancements: Option<Box<dyn SpriteEnhancements>>,
+    ) {
+        let mut game = GameVideo::new(&video, enhancements);
+        game.reset(&self.graphics_assets);
+        self.game_video = Some(game);
+    }
+
+    pub fn clear_game_video(&mut self) {
+        self.game_video = None;
+        self.snapshot_target = ptr::null_mut();
+        self.video_probe = None;
+    }
+
+    /// Reset the installed game video in place (`GameVideo::reset`).
+    pub fn reset_game_video(&mut self) {
+        if let Some(video) = self.game_video.as_mut() {
+            video.reset(&self.graphics_assets);
+        }
+    }
+
+    /// Render one frame now (`GameVideo::render_frame`).
+    pub fn render_frame_now(&mut self) {
+        self.render_game_frame();
+    }
+
+    /// Pointer to the installed game video for the host façade, or null.
+    pub fn game_video_handle(&mut self) -> usize {
+        self.game_video
+            .as_mut()
+            .map_or(0, |video| (&raw mut *video) as usize)
+    }
+
+    pub fn enable_sprite_writers(&mut self) {
+        if self.sprite_writers.is_none() {
+            self.sprite_writers = Some(Box::new([0; 0x1000]));
+        }
+    }
+
+    pub fn installed_sprite_writers(&self) -> &[u32] {
+        self.sprite_writers
+            .as_deref()
+            .map_or(&[], |writers| &writers[..])
+    }
+
+    pub fn install_sprite_tracker(
+        &mut self,
+        writes: &[SpriteGroupWrite],
+        resets: &[SpriteGroupReset],
+        full_detail: bool,
+    ) {
+        let mut tracker = SpriteGroupTracker::new(SpriteGroupTable { writes, resets });
+        if full_detail {
+            tracker.enable_commandw_full_detail();
+        }
+        self.sprites = Some(tracker);
+    }
+
+    pub fn sprite_groups_active(&self) -> bool {
+        self.sprites
+            .as_ref()
+            .is_some_and(SpriteGroupTracker::groups_active)
+    }
+
+    pub fn sprite_summary(&self) -> String {
+        self.sprites
+            .as_ref()
+            .map_or_else(String::new, |sprites| sprites.report().format_summary())
+    }
+
+    pub fn sprite_report(&self) -> String {
+        self.sprites
+            .as_ref()
+            .map_or_else(String::new, |sprites| sprites.report().format_report())
     }
 
     pub fn raster_time(&self, pixels: u64) -> u64 {
@@ -723,8 +839,15 @@ impl MachineState {
         if self.time == self.next_vblank {
             if self.game_video.is_some() {
                 self.render_game_frame();
-            } else if let Some(scanout) = self.inspect_scanout.as_mut() {
-                scanout(&mut self.pixels);
+            } else if let Some(scanout) = self.inspect_scanout {
+                // SAFETY: the host trampoline only observes the machine's own retained frame.
+                unsafe {
+                    (scanout.function)(
+                        scanout.userdata,
+                        self.pixels.as_mut_ptr(),
+                        self.pixels.len(),
+                    );
+                }
             }
             self.pending_irqs |= 1 << 2;
             self.irq3_at = self.next_vblank.wrapping_add(IRQ3_DELAY);
@@ -758,23 +881,58 @@ impl MachineState {
             palette,
             frame,
             graphics_assets,
+            snapshot_target,
+            video_probe,
+            ram,
+            roms,
             ..
         } = self;
         let Some(video) = game_video.as_mut() else {
             return;
         };
-        let presentation = match sprites {
-            Some(tracker) if tracker.groups_active() => {
-                tracker.count_ambiguity();
-                SpritePresentation {
-                    groups: tracker.slots(),
-                }
-            }
+        if let Some(tracker) = sprites.as_mut()
+            && tracker.groups_active()
+        {
+            tracker.count_ambiguity();
+        }
+        let presentation = match sprites.as_ref() {
+            Some(tracker) if tracker.groups_active() => SpritePresentation {
+                groups: tracker.slots(),
+            },
             _ => SpritePresentation::default(),
         };
+        let groups = sprites
+            .as_ref()
+            .filter(|tracker| tracker.groups_active())
+            .map(|tracker| SpriteGroupsView::new(tracker, &ram.0, &roms.main));
         let vram =
             VideoRam::with_palette(&graphics[..], control, frame.wrapping_add(1), &palette[..]);
-        video.render_frame(&vram, graphics_assets, presentation, None, None);
+        let mut stage_cb = video_probe.map(|probe| {
+            move |stage: VideoStage| {
+                // SAFETY: the host probe outlives the installed game video.
+                unsafe { (probe.function)(probe.userdata, stage as u8) }
+            }
+        });
+        let stage_cb = stage_cb
+            .as_mut()
+            .map(|callback| callback as &mut dyn FnMut(VideoStage));
+        let target = if snapshot_target.is_null() {
+            None
+        } else {
+            // SAFETY: the C++ capture slot outlives the render call.
+            Some(unsafe { &mut **snapshot_target })
+        };
+        video.render_frame_with(
+            &vram,
+            graphics_assets,
+            FrameSpritePresentation {
+                decode: presentation,
+                enhancements: None,
+                groups,
+            },
+            stage_cb,
+            target,
+        );
     }
 
     pub fn boundary(&mut self) -> i32 {
@@ -1086,6 +1244,23 @@ impl MachineState {
                 return self.execute_block(entry);
             }
         }
+        #[cfg(feature = "profile_slim")]
+        {
+            // ABI 3 exclusions take precedence over opt-in slim misses, including odd PCs and
+            // 24-bit aliases; fallback rejects them as an untranslated instruction.
+            let physical_pc = self.cpu.pc & 0x00ff_ffff;
+            let excluded = self
+                .excluded_code
+                .iter()
+                .any(|range| physical_pc >= range.start && physical_pc < range.end);
+            if !excluded {
+                // SAFETY: the C++ profile collector is linked into every build that turns this
+                // feature on, and it never returns.
+                unsafe {
+                    f3_profile_cold_abort(0, crc32(&self.roms.main), self.cpu.pc);
+                }
+            }
+        }
         self.fallback()
     }
 
@@ -1329,10 +1504,17 @@ impl MachineState {
             return Err("Invalid audio snapshot".to_owned());
         }
 
+        let target = self.snapshot_target;
+        // SAFETY: the C++ capture slot outlives the load call.
+        let target = if target.is_null() {
+            None
+        } else {
+            Some(unsafe { &mut *target })
+        };
         if let Some(video) = self.game_video.as_mut() {
             let remaining = reader.current();
             video.set_native_pixels(&self.pixels);
-            video.load_state(remaining, None)?;
+            video.load_state(remaining, target)?;
             reader.skip(remaining.len())?;
         }
 

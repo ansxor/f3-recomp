@@ -1,6 +1,8 @@
 use super::block::OtisBus;
 use super::synthesis::VOICE_BLOCK_FRAMES;
-use super::voice::{Filter, GainSegment, SampleAdvance, Voice, interpolate_sample, interpolated_gain};
+use super::voice::{
+    Filter, GainSegment, SampleAdvance, Voice, interpolate_sample, interpolated_gain,
+};
 use super::voice_filter::VoiceFilterState;
 
 pub const GAIN_SCALE: f32 = 1.0 / 524288.0;
@@ -301,7 +303,8 @@ impl<const MODE: u32> VoiceFilter<MODE> {
 
     #[inline(always)]
     pub fn step(&mut self, x: f32) -> f32 {
-        self.state.step::<MODE>(x, self.coef1, self.coef2, self.pole)
+        self.state
+            .step::<MODE>(x, self.coef1, self.coef2, self.pole)
     }
 }
 

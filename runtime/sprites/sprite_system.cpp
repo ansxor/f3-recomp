@@ -31,9 +31,7 @@ std::unique_ptr<SpriteSystem> make_game_sprites(Machine &machine,
 }
 
 SpriteSystem::SpriteSystem(Machine &machine, const SpriteGroupTable &table, Options options)
-    : m_tracker(machine, table) {
-    if (options.full_detail) m_tracker.enable_commandw_full_detail();
-}
+    : m_tracker(machine, table, options.full_detail) {}
 
 void SpriteSystem::note_write(uint32_t address, unsigned width) {
     m_tracker.note_write(address, width);

@@ -64,7 +64,15 @@ pub trait UI<T> {
     // -- active widgets
     fn add_button(&mut self, label: &str, param: ParamIndex);
     fn add_check_button(&mut self, label: &str, param: ParamIndex);
-    fn add_vertical_slider(&mut self, label: &str, param: ParamIndex, init: T, min: T, max: T, step: T);
+    fn add_vertical_slider(
+        &mut self,
+        label: &str,
+        param: ParamIndex,
+        init: T,
+        min: T,
+        max: T,
+        step: T,
+    );
     fn add_horizontal_slider(
         &mut self,
         label: &str,
@@ -92,7 +100,9 @@ pub struct Controls {
 
 impl Controls {
     pub fn new<D: FaustDsp<T = FaustFloat>>(instance: &D) -> Controls {
-        let mut controls = Controls { zones: BTreeMap::new() };
+        let mut controls = Controls {
+            zones: BTreeMap::new(),
+        };
         instance.build_user_interface(&mut controls);
         controls
     }
@@ -105,7 +115,12 @@ impl Controls {
         }
     }
 
-    pub fn set<D: FaustDsp<T = FaustFloat>>(&self, instance: &mut D, label: &str, value: FaustFloat) {
+    pub fn set<D: FaustDsp<T = FaustFloat>>(
+        &self,
+        instance: &mut D,
+        label: &str,
+        value: FaustFloat,
+    ) {
         let zone = self.zone(label);
         instance.set_param(zone, value);
     }

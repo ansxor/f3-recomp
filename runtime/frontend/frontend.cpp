@@ -639,7 +639,7 @@ int main(int argc, char **argv) try {
     }
     auto machine = std::make_unique<f3rt::Machine>(f3rt::RomSet::load(romdir, set));
     auto &m = *machine;
-    f3rt::BlockProfileSession profile(m.roms, profile_path);
+    f3rt::BlockProfileSession profile(m.main_rom(), m.sound_rom(), profile_path);
     std::unique_ptr<f3rt::EntryWatch> entry_watch;
     if (!watch_path.empty())
         entry_watch = std::make_unique<f3rt::EntryWatch>(watch_path, profile, watch_entries);
@@ -662,7 +662,7 @@ int main(int argc, char **argv) try {
     };
     m.sprites = f3rt::make_game_sprites(m, enhancements);
     if (!dumpdir.empty()) {
-        m.sprite_writers = std::make_unique<std::array<uint32_t, 0x1000>>();
+        m.enable_sprite_writers();
     }
     const auto snapshot_video_options = video_options;
     const unsigned frame_width = video_options.width();
@@ -683,7 +683,7 @@ int main(int argc, char **argv) try {
 #endif
     Sdl sdl;
     int pixel_width = 0, pixel_height = 0;
-    uint32_t audio_rate = f3rt_audio_sample_rate();
+    uint32_t audio_rate = m.audio_sample_rate();
     int audio_target_bytes = 0; // steady-state SDL queue depth; set when the device opens
     if (!headless) {
         check(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | (sound ? SDL_INIT_AUDIO : 0)));
@@ -1243,7 +1243,7 @@ int main(int argc, char **argv) try {
         if (!dumpdir.empty() && m.frame >= dump_start && (m.frame - dump_start) % dump_every == 0)
             f3rt::dump_machine(m, dumpdir);
         size_t count;
-        while ((count = f3rt_audio_render_ready(samples.data(), samples.size() / 2)) != 0)
+        while ((count = m.audio_render_ready(samples.data(), samples.size() / 2)) != 0)
             handle_audio_chunk(count);
         if (pace) {
             // Pace against a rolling deadline. After a stall longer than one catch-up window, resync to now instead of
@@ -1866,7 +1866,7 @@ int main(int argc, char **argv) try {
     }
     {
         size_t count;
-        while ((count = f3rt_audio_render(samples.data(), samples.size() / 2)) != 0)
+        while ((count = m.audio_render(samples.data(), samples.size() / 2)) != 0)
             handle_audio_chunk(count);
     }
     if (!eeprom.empty()) m.save_eeprom(eeprom);
@@ -1896,7 +1896,7 @@ int main(int argc, char **argv) try {
                   << std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count()
                   << '\n';
     {
-        const f3rt_audio_stats stats = f3rt_audio_performance_stats();
+        const f3rt_audio_stats stats = m.audio_performance_stats();
         std::cout << "hle_commands=" << stats.commands
                   << " hle_rendered_frames=" << stats.rendered_frames
                   << " hle_voices_started=" << stats.voices_started

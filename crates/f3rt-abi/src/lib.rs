@@ -5,6 +5,8 @@
 
 extern crate f3rt_audio;
 extern crate f3rt_eeprom;
+extern crate f3rt_machine;
 
+pub mod machine;
 pub mod sprites;
 pub mod video;

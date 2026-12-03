@@ -483,7 +483,7 @@ bool run_lockstep_frame(Machine &m, const std::array<LocalInputWord, LOCAL_PLAYE
     if (!m.run_frame()) {
         return false;
     }
-    f3rt_audio_finish_frame();
+    m.audio_finish_frame();
     return true;
 }
 

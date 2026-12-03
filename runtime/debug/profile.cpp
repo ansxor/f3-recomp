@@ -47,7 +47,9 @@ void sync_file(const std::filesystem::path &path) {
 #endif
 } // namespace
 namespace f3rt {
-BlockProfileSession::BlockProfileSession(const RomSet &roms, const std::filesystem::path &path)
+BlockProfileSession::BlockProfileSession(std::span<const uint8_t> main_rom,
+                                         std::span<const uint8_t> sound_rom,
+                                         const std::filesystem::path &path)
     : m_output(path.empty() ? path : std::filesystem::absolute(path)) {
     if (m_output.empty()) return;
 #if !defined(F3_PROFILE_INSTRUMENT) && !defined(F3_PROFILE_SLIM_ENABLED)
@@ -70,9 +72,9 @@ BlockProfileSession::BlockProfileSession(const RomSet &roms, const std::filesyst
                 "Profile is in use; choose a separate --profile-out and merge: " +
                 m_output.string());
 #endif
-        const std::vector<uint8_t> *programs[] = {&roms.main, &roms.sound};
+        const std::span<const uint8_t> programs[] = {main_rom, sound_rom};
         for (unsigned region = 0; region < 2; ++region) {
-            const auto &bytes = *programs[region];
+            const std::span<const uint8_t> bytes = programs[region];
             if (bytes.empty() || bytes.size() > UINT32_MAX || bytes.size() & 1)
                 throw std::runtime_error("Invalid profile ROM size");
             m_crcs[region] = crc32(bytes.data(), bytes.size());

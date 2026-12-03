@@ -1,33 +1,42 @@
 #include "sprites/groups.hpp"
 #include "f3rt/machine.hpp"
-#include <algorithm>
 #include <ostream>
 #include <vector>
 
 namespace f3rt {
-
 namespace {
-rust::Box<rust_sprites::SpriteGroupTracker> make_rust_tracker(const SpriteGroupTable &table) {
-    std::vector<rust_sprites::SpriteGroupWrite> writes;
+
+std::vector<rust_machine::SpriteGroupWrite> rust_writes(const SpriteGroupTable &table) {
+    std::vector<rust_machine::SpriteGroupWrite> writes;
     writes.reserve(table.writes.size());
-    for (const auto &w : table.writes) {
-        writes.push_back(
-            {w.pc, w.base, w.lane, w.group_class, w.shift, w.x_offset, w.y_offset});
-    }
-    std::vector<rust_sprites::SpriteGroupReset> resets;
+    for (const auto &w : table.writes)
+        writes.push_back(rust_machine::SpriteGroupWrite{w.pc,   w.base,   w.lane, w.group_class,
+                                                        w.shift, w.x_offset, w.y_offset});
+    return writes;
+}
+
+std::vector<rust_machine::SpriteGroupReset> rust_resets(const SpriteGroupTable &table) {
+    std::vector<rust_machine::SpriteGroupReset> resets;
     resets.reserve(table.resets.size());
-    for (const auto &r : table.resets) {
-        resets.push_back({r.pc, r.base, r.offset});
-    }
-    return rust_sprites::new_sprite_group_tracker(
-        rust::Slice<const rust_sprites::SpriteGroupWrite>(writes.data(), writes.size()),
-        rust::Slice<const rust_sprites::SpriteGroupReset>(resets.data(), resets.size()));
+    for (const auto &r : table.resets)
+        resets.push_back(rust_machine::SpriteGroupReset{r.pc, r.base, r.pad, r.offset});
+    return resets;
 }
 
 } // namespace
 
-SpriteGroupTracker::SpriteGroupTracker(Machine &machine, const SpriteGroupTable &table)
-    : m_machine(machine), m_inner(make_rust_tracker(table)) {}
+SpriteGroupTracker::SpriteGroupTracker(Machine &machine, const SpriteGroupTable &table,
+                                       bool full_detail)
+    : m_machine(machine), m_full_detail(full_detail) {
+    const auto writes = rust_writes(table);
+    const auto resets = rust_resets(table);
+    m_machine.inner().install_sprite_tracker(
+        rust::Slice<const rust_machine::SpriteGroupWrite>(writes.data(), writes.size()),
+        rust::Slice<const rust_machine::SpriteGroupReset>(resets.data(), resets.size()),
+        full_detail);
+}
+
+SpriteGroupTracker::~SpriteGroupTracker() = default;
 
 std::optional<uint32_t> MachineRam::offset16(uint32_t address) const {
     const uint32_t a = address & 0xffffff;
@@ -45,34 +54,42 @@ std::optional<int16_t> MachineRam::read_ram16(uint32_t address) const {
 
 MachineRam SpriteGroupTracker::ram() const { return MachineRam(m_machine.ram); }
 
-std::span<const uint8_t> SpriteGroupTracker::main_rom() const { return m_machine.roms.main; }
+std::span<const uint8_t> SpriteGroupTracker::main_rom() const { return m_machine.main_rom(); }
+
+bool SpriteGroupTracker::groups_active() const {
+    return m_machine.inner().sprite_groups_active();
+}
 
 std::span<const SpriteGroupSlot> SpriteGroupTracker::slots() const {
-    m_inner->copy_slots({m_slots_cache.data(), m_slots_cache.size()});
+    m_machine.inner().sprite_slots(
+        rust::Slice<rust_machine::SpriteGroupSlot>(m_slots_cache.data(), m_slots_cache.size()));
     return m_slots_cache;
 }
 
 SpriteGroupSlot SpriteGroupTracker::current_root(uint64_t key) const {
-    return m_inner->current_root(key, {m_machine.ram.data(), m_machine.ram.size()});
+    return m_machine.inner().sprite_current_root(key);
 }
 
-void SpriteGroupTracker::note_write(uint32_t address, unsigned width) {
-    rust_sprites::WriteEvent event;
-    event.address = address;
-    event.width = width;
-    event.pc = m_machine.cpu.pc;
-    std::copy_n(m_machine.cpu.d, event.d.size(), event.d.begin());
-    std::copy_n(m_machine.cpu.a, event.a.size(), event.a.begin());
-    event.frame = m_machine.frame;
-    m_inner->note_write(event, {m_machine.ram.data(), m_machine.ram.size()});
+std::uintptr_t SpriteGroupTracker::rust_handle() const {
+    return m_machine.inner().sprite_tracker_addr();
 }
+
+void SpriteGroupTracker::enable_commandw_full_detail() { m_full_detail = true; }
+
+void SpriteGroupTracker::note_write(uint32_t, unsigned) {}
+
+void SpriteGroupTracker::count_ambiguity() { m_machine.inner().sprite_count_ambiguity(); }
+
+void SpriteGroupTracker::frame_end() { m_machine.inner().sprite_frame_end(); }
+
+void SpriteGroupTracker::reset() { m_machine.inner().sprite_reset(); }
 
 void SpriteGroupTracker::write_summary(std::ostream &out) const {
-    out << m_inner->format_summary();
+    out << m_machine.inner().sprite_summary();
 }
 
 void SpriteGroupTracker::write_report(std::ostream &out) const {
-    out << m_inner->format_report();
+    out << m_machine.inner().sprite_report();
 }
 
-}
+} // namespace f3rt

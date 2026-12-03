@@ -63,7 +63,7 @@ inline void crc_byte(uint32_t &crc, uint8_t byte) {
 inline std::vector<int16_t> drain_audio_samples(Machine &m) {
     std::array<int16_t, 8192> block{};
     std::vector<int16_t> result;
-    while (auto count = f3rt_audio_render(block.data(), block.size() / 2)) {
+    while (auto count = m.audio_render(block.data(), block.size() / 2)) {
         result.insert(result.end(), block.begin(), block.begin() + count * 2);
     }
     return result;

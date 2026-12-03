@@ -1,22 +1,25 @@
 #pragma once
+#include "f3rt/abi/audio.h"
 #include "f3rt/cpu_abi.h"
 #include "f3rt/memory_map.hpp"
 #include "f3rt/rom.hpp"
 #include "f3rt/renderer/graphics_assets.hpp"
+#include "f3rt_machine_cxx/machine.h"
 #include <array>
-#ifdef F3RT_TRACE_STACKED_SR
-#include <bitset>
-#endif
 #include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <memory>
 #include <span>
-#include <vector>
+#include <string>
 
 namespace f3rt {
 class GameVideo;
 class SpriteSystem;
+
+// Thin façade over the Rust `rust_machine::Machine`. Every public field names pinned storage the
+// Rust machine owns (its `Box<MachineState>` never moves), so source-compatible access costs no
+// copy, and every method forwards.
 class Machine {
 public:
     // Device time is counted in 16 MHz main-clock ticks. It advances only at
@@ -39,55 +42,42 @@ public:
     ~Machine();
     Machine(const Machine &) = delete;
     Machine &operator=(const Machine &) = delete;
-    f3_cpu cpu{};
-    alignas(8) std::array<uint8_t, 0x20000> ram{};
-    std::array<uint8_t, 0x8000> palette{};
-    std::array<uint8_t, 0x40000> graphics{};
-    std::array<uint8_t, 0x20> control{};
-    std::array<uint8_t, 0x800> shared{};
 
 private:
-    friend class GameVideo;
-    mutable std::vector<uint32_t> m_pixels;
+    rust::Box<rust_machine::Machine> m_inner;
+    std::array<uint32_t, 7> m_rom_crcs{};
 
 public:
+    f3_cpu &cpu;
+    std::span<uint8_t, 0x20000> ram;
+    std::span<uint8_t, 0x8000> palette;
+    std::span<uint8_t, 0x40000> graphics;
+    std::span<uint8_t, 0x20> control;
+    std::span<uint8_t, 0x800> shared;
+
     // Observing native scanout materializes a retained GPU-presented frame.
-    const std::vector<uint32_t> &native_pixels() const;
+    const std::span<const uint32_t> native_pixels() const;
     const std::array<uint32_t, 7> &rom_region_crcs() const { return m_rom_crcs; }
+    // Immutable ROM bytes, owned by the Rust machine after construction.
+    std::span<const uint8_t> main_rom() const;
+    std::span<uint8_t> main_rom();
+    std::span<const uint8_t> sound_rom() const;
     RomSet roms;
     GraphicsAssets graphics_assets;
     // Tool-only scanout at VBSTART, when no GameVideo is installed.
     std::function<void(std::span<uint32_t>)> inspect_scanout;
     // Render-only sprite group and behaviour tracking; null = feature off. Never serialized.
     std::unique_ptr<SpriteSystem> sprites;
-    // Host-only per-slot writer attribution (one PC per 16-byte sprite RAM entry); null = off. Never serialized.
-    std::unique_ptr<std::array<uint32_t, 0x1000>> sprite_writers;
     std::unique_ptr<GameVideo> game_video;
-    bool sound_bankswitch = false;
-    std::array<uint32_t, 6> inputs{0xffffffff, 0xffffffff, 0xffffffff,
-                                   0xffffffff, 0xffffffff, 0xffffffff};
-    uint8_t system_inputs = 0xff; // EEPROMIN: service/test, four coins, active low.
-    std::array<uint64_t, 4> coin_count{};
-    std::array<bool, 4> coin_locked{};
-    std::array<uint16_t, 2> coin_word{};
-    uint16_t timer_control = 0;
-    uint64_t frame = 0;
-    uint8_t pending_irqs = 0;
-    const f3_block *blocks = nullptr;
-    size_t block_count = 0;
-    // Derived from the validated immutable registration, never serialized.
-    // A 4 KiB ROM page has at most 2048 distinct aligned entries. Dense runs
-    // use arithmetic lookup; sparse runs search only their own page.
-    struct NativePage {
-        const f3_block *first = nullptr;
-        uint16_t count = 0;
-        bool dense = false;
-        uint32_t address = 0;
-    };
-    std::array<NativePage, 0x200000 / 0x1000> native_pages{};
-    std::span<const f3_excluded_range> excluded_code;
-    std::span<const f3_ram_code_range> ram_code;
-    uint64_t native_blocks = 0;
+    std::span<uint32_t, 6> inputs;
+    uint8_t &system_inputs; // EEPROMIN: service/test, four coins, active low.
+    std::span<uint64_t, 4> coin_count;
+    uint16_t &timer_control;
+    uint64_t &frame;
+    uint8_t &pending_irqs;
+    uint64_t &native_blocks;
+
+    rust_machine::Machine &inner() { return *m_inner; }
 
     void reset();
     void bind_cpu_windows();
@@ -105,15 +95,7 @@ public:
     void write16(uint32_t address, uint16_t value);
     void write32(uint32_t address, uint32_t value);
     void write_stacked_sr(uint32_t address, uint16_t value);
-#ifdef F3RT_TRACE_STACKED_SR
-    // Indexed by the work RAM offset of the big-endian SR's low byte.
-    std::bitset<RAM_MIRROR_MASK + 1> stacked_sr_low_bytes;
-
-private:
-    void invalidate_stacked_sr(uint32_t address, unsigned width);
-
-public:
-#endif
+    bool stacked_sr_contains(size_t offset) const;
     void load_eeprom(const std::filesystem::path &path);
     void save_eeprom(const std::filesystem::path &path) const;
     void set_input(unsigned port, uint32_t mask, bool pressed);
@@ -122,36 +104,28 @@ public:
     void load_state(std::span<const uint8_t> src);
     uint32_t state_crc() const;
 
-private:
-    // The audio board and the EEPROM are process-wide instances behind include/f3rt/abi/{audio,eeprom}.h.
-    // A lease releases its instance when the Machine dies, also when the constructor throws part way.
-    // Declared after `shared`, so they are destroyed first: the audio worker borrows it until shutdown.
-    struct AudioLease {
-        bool held = false;
-        AudioLease() = default;
-        AudioLease(const AudioLease &) = delete;
-        AudioLease &operator=(const AudioLease &) = delete;
-        ~AudioLease();
-    };
-    struct EepromLease {
-        bool held = false;
-        EepromLease() = default;
-        EepromLease(const EepromLease &) = delete;
-        EepromLease &operator=(const EepromLease &) = delete;
-        ~EepromLease();
-    };
-    AudioLease m_audio_lease;
-    EepromLease m_eeprom_lease;
-    uint64_t m_time = 0;
-    std::array<uint32_t, 7> m_rom_crcs{};
-    uint64_t m_next_vblank = 0, m_irq3_at = UINT64_MAX;
-    uint64_t m_watchdog_at = 0;
-    uint64_t m_slice_end = 0;
-    bool m_idle = false;
-    uint64_t raster_time(uint64_t pixels) const;
-    void next_event();
-    uint32_t input_word(unsigned index) const;
-    void coin_write(unsigned bank, uint8_t value);
-    mutable std::vector<uint8_t> m_state_scratch;
+    // Host-only per-slot writer attribution (one PC per 16-byte sprite RAM entry); never serialized.
+    void enable_sprite_writers();
+    std::span<const uint32_t> sprite_writers() const;
+
+    // Owned audio board forwarding (replaces the process-wide `f3rt_audio_*` singleton).
+    size_t audio_render(int16_t *interleaved_stereo, size_t max_frames);
+    size_t audio_render_ready(int16_t *interleaved_stereo, size_t max_frames);
+    uint32_t audio_sample_rate() const;
+    f3rt_audio_stats audio_performance_stats() const;
+    void audio_finish_frame();
+    void audio_set_reset(bool asserted);
+
+    // Host glue for the `GameVideo` façade; the Rust machine owns the video itself.
+    bool install_video(const VideoConfig &config, uintptr_t enhancements);
+    void clear_video();
+    void reset_video();
+    void render_frame_now();
+    uintptr_t game_video_handle();
+    void set_snapshot_target(uintptr_t target);
+    void set_video_probe(uintptr_t callback, void *userdata);
+
+    // First failure recorded by a C-ABI entry point, cleared by reset()/run_frame().
+    std::string last_error() const;
 };
 } // namespace f3rt

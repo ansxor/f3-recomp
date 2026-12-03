@@ -1,14 +1,17 @@
 #pragma once
 #include "f3rt_video_cxx/video.h"
 #include <cstdint>
+#include <optional>
 #include <span>
 
 namespace f3rt {
 
-// Decoded 16x16 6bpp sprite and playfield tiles (Rust `GraphicsAssets`).
+// Decoded 16x16 6bpp sprite and playfield tiles (Rust `GraphicsAssets`). A machine-owned instance
+// is borrowed; standalone users (oracle tests) own their box.
 class GraphicsAssets {
 public:
     GraphicsAssets();
+    explicit GraphicsAssets(const rust_video::GraphicsAssets &borrowed);
     ~GraphicsAssets();
     GraphicsAssets(const GraphicsAssets &) = delete;
     GraphicsAssets &operator=(const GraphicsAssets &) = delete;
@@ -22,10 +25,14 @@ public:
     const uint8_t *sprite_tile(uint32_t code) const;
     const uint8_t *playfield_tile(uint32_t code) const;
 
-    const rust_video::GraphicsAssets &inner() const { return *m_assets; }
+    const rust_video::GraphicsAssets &inner() const {
+        if (m_borrowed) return *m_borrowed;
+        return **m_owned;
+    }
 
 private:
-    rust::Box<rust_video::GraphicsAssets> m_assets;
+    std::optional<rust::Box<rust_video::GraphicsAssets>> m_owned;
+    const rust_video::GraphicsAssets *m_borrowed = nullptr;
 };
 
 } // namespace f3rt

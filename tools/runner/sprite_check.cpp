@@ -75,9 +75,9 @@ struct Inputs {
     }
 };
 
-void drain_audio() {
+void drain_audio(Machine &m) {
     std::array<int16_t, 8192> buffer;
-    while (f3rt_audio_render(buffer.data(), buffer.size() / 2) != 0) {
+    while (m.audio_render(buffer.data(), buffer.size() / 2) != 0) {
     }
 }
 
@@ -96,7 +96,7 @@ bool run_one(Machine &m, uint64_t frame, const char *label, std::string &error) 
         error = ss.str();
         return false;
     }
-    drain_audio();
+    drain_audio(m);
     return true;
 }
 
@@ -220,7 +220,7 @@ SpriteCheckResult run_sprite_check(const SpriteCheckArgs &args, std::ostream *ou
                     rust::Slice<const rust_video::SceneSprite>(latched.data(), latched.size()),
                     on->sprites->tracker().rust_handle(),
                     {on->ram.data(), on->ram.size()},
-                    {on->roms.main.data(), on->roms.main.size()}, presented_state.flipscreen,
+                    {on->main_rom().data(), on->main_rom().size()}, presented_state.flipscreen,
                     presented);
                 presented_entries += presented.size();
             }
