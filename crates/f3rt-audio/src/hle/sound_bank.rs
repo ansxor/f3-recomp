@@ -5,8 +5,8 @@ use crate::hle::driver_layout::DriverLayout;
 use crate::hle::patch::{DirectRegion, Layer, Program};
 use crate::hle::rom_view::{BOOT_BANK, RomView};
 use crate::hle::sound_rom::{
-    Bank, HEAP_METADATA_OFFSET, PROGRAM_BANK_MASK_OFFSET, PROGRAM_COLUMN_STRIDE, PROGRAM_DATA_BASE,
-    PROGRAM_DEFAULT_BANK_OFFSET, PROGRAM_MAGIC_OFFSET_0, PROGRAM_MAGIC_OFFSET_1,
+    Bank, HEAP_METADATA_OFFSET, PROGRAM_BANK_MASK_OFFSET, PROGRAM_COLUMN_STRIDE,
+    PROGRAM_DATA_BASE, PROGRAM_DEFAULT_BANK_OFFSET, PROGRAM_MAGIC_OFFSET_0, PROGRAM_MAGIC_OFFSET_1,
     PROGRAM_RECORD_STRIDE, ProgramData, SAMPLE_BANK_SIZE, SAMPLE_HALF_BANK_SIZE,
     SAMPLE_TAG_PROBE_OFFSET, SPLIT_RECORD_SIZE, Split, program_slot,
 };
@@ -248,8 +248,10 @@ impl SoundBank {
                 panic!("HLE sample ID exceeds external directory");
             }
             let directory_at = b.offset as usize + 2 + id as usize * SPLIT_RECORD_SIZE;
-            let relative =
-                u16::from_be_bytes([self.metadata[directory_at], self.metadata[directory_at + 1]]);
+            let relative = u16::from_be_bytes([
+                self.metadata[directory_at],
+                self.metadata[directory_at + 1],
+            ]);
             let offset = (b.offset as usize).wrapping_add_signed(isize::from(relative as i16));
             match self.metadata.get(offset..) {
                 Some(tail) if tail.len() >= SPLIT_RECORD_SIZE => tail,
@@ -262,10 +264,7 @@ impl SoundBank {
             }
             let entry = self.layout.split_directory + u32::from(id) * 2;
             let offset = self.rom.read_u16(entry) as i16;
-            let address = self
-                .layout
-                .split_table_base
-                .wrapping_add_signed(i32::from(offset));
+            let address = self.layout.split_table_base.wrapping_add_signed(i32::from(offset));
             self.rom.tail_from(address, SPLIT_RECORD_SIZE)
         };
         let key = ((pitch >> 8) as u8) as u32;
@@ -500,9 +499,6 @@ mod tests {
             samples.into_boxed_slice(),
             &STANDARD,
         );
-        assert_eq!(
-            result.err(),
-            Some("HLE sample directory exceeds the 255-entry limit")
-        );
+        assert_eq!(result.err(), Some("HLE sample directory exceeds the 255-entry limit"));
     }
 }

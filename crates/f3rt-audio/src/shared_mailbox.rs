@@ -181,25 +181,14 @@ mod tests {
         ram[MAILBOX_GAIN_CH0 as usize] = 7;
         ram[MAILBOX_GAIN_CH0 as usize + 1] = 9;
         let mailbox = SharedMailbox::new();
-        assert_eq!(
-            (
-                mailbox.gain(&ram, 0),
-                mailbox.gain(&ram, 1),
-                mailbox.gain(&ram, 2)
-            ),
-            (7, 9, 7)
-        );
+        assert_eq!((mailbox.gain(&ram, 0), mailbox.gain(&ram, 1), mailbox.gain(&ram, 2)), (7, 9, 7));
     }
 
     #[test]
     fn restore_refuses_indices_outside_the_ring() {
         let mut mailbox = SharedMailbox::new();
         for index in [0x800, 0x802, 0x001] {
-            assert_eq!(
-                mailbox.restore(index),
-                Err("Invalid audio mailbox state"),
-                "{index:#x}"
-            );
+            assert_eq!(mailbox.restore(index), Err("Invalid audio mailbox state"), "{index:#x}");
             assert_eq!(mailbox.consumer(), 0);
         }
         assert_eq!(mailbox.restore(0x7fe), Ok(()));

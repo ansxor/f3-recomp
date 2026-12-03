@@ -27,12 +27,7 @@ impl Mailbox {
             .into_boxed_slice()
             .try_into()
             .unwrap_or_else(|_| unreachable!());
-        Mailbox {
-            events,
-            head: 0,
-            tail: 0,
-            count: 0,
-        }
+        Mailbox { events, head: 0, tail: 0, count: 0 }
     }
 
     pub fn clear(&mut self) {

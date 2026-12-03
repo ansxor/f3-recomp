@@ -14,9 +14,7 @@ use crate::hle::sound_rom::{
 };
 use crate::hle::track_parameters::TrackParameters;
 use crate::hle::track_service::Track;
-use crate::hle::voice::{
-    Envelope, NoiseState, ParameterUpdate, Voice, volume_target, wrap_product,
-};
+use crate::hle::voice::{Envelope, NoiseState, ParameterUpdate, Voice, volume_target, wrap_product};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
@@ -873,7 +871,8 @@ impl LayerPatch {
         v.glide_target = view.pitch_word(start.kernel);
         v.pitch = i32::from(v.glide_target).clamp(0, 0x7f00) as i16;
         let glide = self.program(bank).glide();
-        if glide != 0 && (start.mode == AllocationMode::Legato || start.prior_found) {
+        if glide != 0 && (start.mode == AllocationMode::Legato || start.prior_found)
+        {
             let destination = v.glide_target;
             v.glide_target = if start.prior_found {
                 s16(start.prior_pitch as u32)
@@ -1192,7 +1191,10 @@ impl LayerPatch {
         v.frequency = bank.frequency(i32::from(v.pitch));
         v.finish_parameters(
             mode,
-            pair_choice(u32::from(c.pair_select()), u32::from(view.pair_choice())),
+            pair_choice(
+                u32::from(c.pair_select()),
+                u32::from(view.pair_choice()),
+            ),
         );
     }
 
@@ -1468,7 +1470,10 @@ impl DirectPatch {
         v.frequency = bank.frequency(i32::from(v.pitch) + i32::from(v.split.tuning));
         v.finish_parameters(
             mode,
-            pair_choice(u32::from(c.pair_select()), u32::from(view.pair_choice())),
+            pair_choice(
+                u32::from(c.pair_select()),
+                u32::from(view.pair_choice()),
+            ),
         );
     }
 

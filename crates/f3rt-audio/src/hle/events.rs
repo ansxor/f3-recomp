@@ -41,10 +41,7 @@ pub struct ReleaseKeyEvent {
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum TrackEventKind {
-    Controller {
-        index: u8,
-        value: u8,
-    },
+    Controller { index: u8, value: u8 },
     Program(u16),
     ProgramSelector(u8),
     Volume(u8),
@@ -52,11 +49,7 @@ pub enum TrackEventKind {
     PreviousKey(u8),
     SequenceVolume(u8),
     SequencePan(u8),
-    SequenceFade {
-        start: u8,
-        target: u8,
-        rate: i16,
-    },
+    SequenceFade { start: u8, target: u8, rate: i16 },
     SequenceFadeStep,
     /// The track record was rewritten as a whole: re-read it for live voices, no field changes.
     #[default]
@@ -75,21 +68,11 @@ pub struct TrackEvent {
 
 impl TrackEvent {
     fn at(kind: TrackEventKind, tick: u64, sequence: u8, track: u8) -> TrackEvent {
-        TrackEvent {
-            kind,
-            tick,
-            sequence,
-            track,
-        }
+        TrackEvent { kind, tick, sequence, track }
     }
 
     pub fn controller(tick: u64, sequence: u8, track: u8, index: u8, value: u8) -> TrackEvent {
-        Self::at(
-            TrackEventKind::Controller { index, value },
-            tick,
-            sequence,
-            track,
-        )
+        Self::at(TrackEventKind::Controller { index, value }, tick, sequence, track)
     }
 
     pub fn program(tick: u64, sequence: u8, track: u8, program: u16) -> TrackEvent {
@@ -97,12 +80,7 @@ impl TrackEvent {
     }
 
     pub fn program_selector(tick: u64, sequence: u8, track: u8, value: u8) -> TrackEvent {
-        Self::at(
-            TrackEventKind::ProgramSelector(value),
-            tick,
-            sequence,
-            track,
-        )
+        Self::at(TrackEventKind::ProgramSelector(value), tick, sequence, track)
     }
 
     pub fn volume(tick: u64, sequence: u8, track: u8, value: u8) -> TrackEvent {
@@ -126,16 +104,7 @@ impl TrackEvent {
     }
 
     pub fn sequence_fade(tick: u64, sequence: u8, start: u8, target: u8, rate: i16) -> TrackEvent {
-        Self::at(
-            TrackEventKind::SequenceFade {
-                start,
-                target,
-                rate,
-            },
-            tick,
-            sequence,
-            0,
-        )
+        Self::at(TrackEventKind::SequenceFade { start, target, rate }, tick, sequence, 0)
     }
 
     pub fn sequence_fade_step(tick: u64, sequence: u8) -> TrackEvent {
@@ -166,22 +135,11 @@ pub struct EffectEvent {
 
 impl EffectEvent {
     pub fn preset(tick: u64, preset: u8) -> EffectEvent {
-        EffectEvent {
-            kind: EffectEventKind::Preset,
-            tick,
-            preset,
-            ..EffectEvent::default()
-        }
+        EffectEvent { kind: EffectEventKind::Preset, tick, preset, ..EffectEvent::default() }
     }
 
     pub fn parameter(tick: u64, index: u8, value: u8) -> EffectEvent {
-        EffectEvent {
-            kind: EffectEventKind::Parameter,
-            tick,
-            index,
-            value,
-            ..EffectEvent::default()
-        }
+        EffectEvent { kind: EffectEventKind::Parameter, tick, index, value, ..EffectEvent::default() }
     }
 }
 

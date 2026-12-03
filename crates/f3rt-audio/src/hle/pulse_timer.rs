@@ -10,11 +10,7 @@ pub struct PulseTimer {
 
 impl PulseTimer {
     pub fn new(period: u32, step: u32) -> PulseTimer {
-        PulseTimer {
-            period,
-            step,
-            accumulator: 0,
-        }
+        PulseTimer { period, step, accumulator: 0 }
     }
 
     pub fn reset(&mut self) {

@@ -384,9 +384,6 @@ mod tests {
     #[test]
     fn a_blank_sound_rom_has_no_sequence_bank() {
         let rom = zeros(SOUND_ROM_IMAGE_SIZE as usize);
-        assert_eq!(
-            reason(rom, SOUND_ROM_SIZE),
-            Some("unsupported HLE sequence bank layout")
-        );
+        assert_eq!(reason(rom, SOUND_ROM_SIZE), Some("unsupported HLE sequence bank layout"));
     }
 }

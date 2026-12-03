@@ -34,10 +34,7 @@ pub struct SequenceRef {
 
 impl SequenceRef {
     pub fn read(byte: u8) -> SequenceRef {
-        SequenceRef {
-            id: byte & 0x7f,
-            selection: (byte & 0x80) != 0,
-        }
+        SequenceRef { id: byte & 0x7f, selection: (byte & 0x80) != 0 }
     }
 }
 
@@ -182,10 +179,7 @@ addressed! {
 
 impl Command {
     pub fn is_start(&self) -> bool {
-        matches!(
-            self,
-            Command::SequenceStart(_) | Command::SequenceStartRepeat(_)
-        )
+        matches!(self, Command::SequenceStart(_) | Command::SequenceStartRepeat(_))
     }
 }
 
@@ -212,17 +206,15 @@ impl CommandPacket {
 
     /// Panics unless 2 <= bytes.len() <= MAX_BYTES and bytes[0] == bytes.len().
     pub fn parse(bytes: &[u8]) -> CommandPacket {
-        if bytes.len() < 2 || bytes.len() > Self::MAX_BYTES || usize::from(bytes[0]) != bytes.len()
+        if bytes.len() < 2
+            || bytes.len() > Self::MAX_BYTES
+            || usize::from(bytes[0]) != bytes.len()
         {
             panic!("invalid HLE length-prefixed packet");
         }
 
         let command = Command::decode(bytes[1], &bytes[2..]);
-        let opcode = if matches!(command, Command::Ignored(_)) {
-            0
-        } else {
-            bytes[1]
-        };
+        let opcode = if matches!(command, Command::Ignored(_)) { 0 } else { bytes[1] };
         CommandPacket { opcode, command }
     }
 
@@ -247,74 +239,41 @@ mod tests {
     }
 
     fn seq(id: u8) -> SequenceRef {
-        SequenceRef {
-            id,
-            selection: false,
-        }
+        SequenceRef { id, selection: false }
     }
 
     #[test]
     fn decodes_every_opcode() {
         let s = 0x85;
-        let r = SequenceRef {
-            id: 5,
-            selection: true,
-        };
-        assert_eq!(
-            decode(0x20, &[7]),
-            Command::EffectPreset(EffectPreset { preset: 7 })
-        );
+        let r = SequenceRef { id: 5, selection: true };
+        assert_eq!(decode(0x20, &[7]), Command::EffectPreset(EffectPreset { preset: 7 }));
         assert_eq!(
             decode(0x21, &[3, 9]),
             Command::EffectParameter(EffectParameter { index: 3, value: 9 })
         );
-        assert_eq!(
-            decode(0x80, &[s]),
-            Command::SequenceStart(SequenceStart { sequence: r })
-        );
+        assert_eq!(decode(0x80, &[s]), Command::SequenceStart(SequenceStart { sequence: r }));
         assert_eq!(
             decode(0x81, &[s]),
             Command::SequenceStartRepeat(SequenceStartRepeat { sequence: r })
         );
-        assert_eq!(
-            decode(0x82, &[s]),
-            Command::SequenceStop(SequenceStop { sequence: r })
-        );
-        assert_eq!(
-            decode(0x83, &[s]),
-            Command::SequencePause(SequencePause { sequence: r })
-        );
-        assert_eq!(
-            decode(0x84, &[s]),
-            Command::SequenceResume(SequenceResume { sequence: r })
-        );
+        assert_eq!(decode(0x82, &[s]), Command::SequenceStop(SequenceStop { sequence: r }));
+        assert_eq!(decode(0x83, &[s]), Command::SequencePause(SequencePause { sequence: r }));
+        assert_eq!(decode(0x84, &[s]), Command::SequenceResume(SequenceResume { sequence: r }));
         assert_eq!(
             decode(0x85, &[s, 0x12, 0x34]),
-            Command::SequenceSeek(SequenceSeek {
-                sequence: r,
-                position: 0x1234
-            })
+            Command::SequenceSeek(SequenceSeek { sequence: r, position: 0x1234 })
         );
         assert_eq!(
             decode(0x86, &[s, 9]),
-            Command::SequenceVolume(SequenceVolume {
-                sequence: r,
-                volume: 9
-            })
+            Command::SequenceVolume(SequenceVolume { sequence: r, volume: 9 })
         );
         assert_eq!(
             decode(0x87, &[s, 9]),
-            Command::SequencePan(SequencePan {
-                sequence: r,
-                value: 9
-            })
+            Command::SequencePan(SequencePan { sequence: r, value: 9 })
         );
         assert_eq!(
             decode(0x88, &[s, 9]),
-            Command::SequenceRate(SequenceRate {
-                sequence: r,
-                rate: 9
-            })
+            Command::SequenceRate(SequenceRate { sequence: r, rate: 9 })
         );
         assert_eq!(
             decode(0x89, &[s, 1, 2, 3, 4]),
@@ -328,79 +287,39 @@ mod tests {
         );
         assert_eq!(
             decode(0x8a, &[s, 2, 9]),
-            Command::TrackVolume(TrackVolume {
-                sequence: r,
-                track: 2,
-                value: 9
-            })
+            Command::TrackVolume(TrackVolume { sequence: r, track: 2, value: 9 })
         );
         assert_eq!(
             decode(0x8b, &[s, 2, 9]),
-            Command::TrackPan(TrackPan {
-                sequence: r,
-                track: 2,
-                value: 9
-            })
+            Command::TrackPan(TrackPan { sequence: r, track: 2, value: 9 })
         );
         assert_eq!(
             decode(0x8c, &[s, 2, 3, 9]),
-            Command::TrackController(TrackController {
-                sequence: r,
-                track: 2,
-                index: 3,
-                value: 9
-            })
+            Command::TrackController(TrackController { sequence: r, track: 2, index: 3, value: 9 })
         );
         assert_eq!(
             decode(0x8d, &[s, 2, 0xab, 0xcd]),
-            Command::TrackProgram(TrackProgram {
-                sequence: r,
-                track: 2,
-                program: 0xabcd
-            })
+            Command::TrackProgram(TrackProgram { sequence: r, track: 2, program: 0xabcd })
         );
         assert_eq!(
             decode(0x8e, &[s, 2, 60, 100]),
-            Command::DirectNoteOn(DirectNoteOn {
-                sequence: r,
-                track: 2,
-                key: 60,
-                velocity: 100
-            })
+            Command::DirectNoteOn(DirectNoteOn { sequence: r, track: 2, key: 60, velocity: 100 })
         );
         assert_eq!(
             decode(0x8f, &[s, 2, 60]),
-            Command::DirectNoteOff(DirectNoteOff {
-                sequence: r,
-                track: 2,
-                key: 60
-            })
+            Command::DirectNoteOff(DirectNoteOff { sequence: r, track: 2, key: 60 })
         );
         assert_eq!(
             decode(0x90, &[s, 2, 60, 1]),
-            Command::Nop(Nop {
-                sequence: r,
-                track: 2,
-                key: 60,
-                value: 1
-            })
+            Command::Nop(Nop { sequence: r, track: 2, key: 60, value: 1 })
         );
     }
 
     #[test]
     fn wrong_length_or_unknown_opcode_is_ignored() {
-        assert_eq!(
-            decode(0x80, &[]),
-            Command::Ignored(Ignored { opcode: 0x80 })
-        );
-        assert_eq!(
-            decode(0x80, &[1, 2]),
-            Command::Ignored(Ignored { opcode: 0x80 })
-        );
-        assert_eq!(
-            decode(0x55, &[1]),
-            Command::Ignored(Ignored { opcode: 0x55 })
-        );
+        assert_eq!(decode(0x80, &[]), Command::Ignored(Ignored { opcode: 0x80 }));
+        assert_eq!(decode(0x80, &[1, 2]), Command::Ignored(Ignored { opcode: 0x80 }));
+        assert_eq!(decode(0x55, &[1]), Command::Ignored(Ignored { opcode: 0x55 }));
     }
 
     #[test]
@@ -412,13 +331,7 @@ mod tests {
     #[test]
     fn sequence_byte_splits_id_and_selection_flag() {
         assert_eq!(SequenceRef::read(0x05), seq(5));
-        assert_eq!(
-            SequenceRef::read(0xff),
-            SequenceRef {
-                id: 0x7f,
-                selection: true
-            }
-        );
+        assert_eq!(SequenceRef::read(0xff), SequenceRef { id: 0x7f, selection: true });
     }
 
     #[test]
@@ -427,12 +340,7 @@ mod tests {
         let cleared = command.without_selection();
         assert_eq!(
             cleared,
-            Command::DirectNoteOn(DirectNoteOn {
-                sequence: seq(5),
-                track: 2,
-                key: 60,
-                velocity: 100
-            })
+            Command::DirectNoteOn(DirectNoteOn { sequence: seq(5), track: 2, key: 60, velocity: 100 })
         );
         let effect = decode(0x20, &[7]);
         assert_eq!(effect.without_selection(), effect);
@@ -441,13 +349,7 @@ mod tests {
     #[test]
     fn sequence_ref_and_track_exist_only_where_addressed() {
         let note = decode(0x8e, &[0x85, 2, 60, 100]);
-        assert_eq!(
-            note.sequence_ref(),
-            Some(SequenceRef {
-                id: 5,
-                selection: true
-            })
-        );
+        assert_eq!(note.sequence_ref(), Some(SequenceRef { id: 5, selection: true }));
         assert_eq!(note.track(), Some(2));
 
         let stop = decode(0x82, &[0x05]);

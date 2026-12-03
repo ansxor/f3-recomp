@@ -1,6 +1,5 @@
 use crate::hle::events::{
-    Event, NO_PROGRAM, NoteOffEvent, NoteOnEvent, SONG_SLOTS, TRACK_COUNT, TrackEvent,
-    TrackEventKind,
+    Event, NoteOffEvent, NoteOnEvent, TrackEvent, TrackEventKind, NO_PROGRAM, SONG_SLOTS, TRACK_COUNT,
 };
 use crate::hle::mailbox::Mailbox;
 use crate::hle::note_pool::{self, NotePool};
@@ -21,11 +20,7 @@ pub struct TrackConfig {
 
 impl Default for TrackConfig {
     fn default() -> Self {
-        TrackConfig {
-            parameters: TrackParameters::default(),
-            program: NO_PROGRAM,
-            bank: 0,
-        }
+        TrackConfig { parameters: TrackParameters::default(), program: NO_PROGRAM, bank: 0 }
     }
 }
 
@@ -93,11 +88,7 @@ struct Mix {
 
 impl Default for Mix {
     fn default() -> Self {
-        Mix {
-            volume: 0x7fff,
-            fade_step: 0,
-            fade_target: 127,
-        }
+        Mix { volume: 0x7fff, fade_step: 0, fade_target: 127 }
     }
 }
 
@@ -130,9 +121,7 @@ impl Channels {
 
     /// The highest free channel; 0 when all are taken.
     fn allocate(&mut self) -> u8 {
-        let Some(channel) = (1..=MAX_TRACK_CHANNEL)
-            .rev()
-            .find(|&c| !self.used[usize::from(c)])
+        let Some(channel) = (1..=MAX_TRACK_CHANNEL).rev().find(|&c| !self.used[usize::from(c)])
         else {
             return 0;
         };
@@ -209,8 +198,7 @@ impl TrackService {
     ) {
         let index = usize::from(sequence);
         for track in self.tracks[index].iter_mut() {
-            self.notes
-                .release_all(&mut track.head, tick, push_note_off(mailbox));
+            self.notes.release_all(&mut track.head, tick, push_note_off(mailbox));
             self.channels.release(track.physical);
             track.physical = 0;
         }
@@ -233,8 +221,7 @@ impl TrackService {
     pub fn stop_sequence(&mut self, sequence: u8, tick: u64, mailbox: &mut Mailbox) {
         let index = usize::from(sequence);
         for track in self.tracks[index].iter_mut() {
-            self.notes
-                .release_all(&mut track.head, tick, push_note_off(mailbox));
+            self.notes.release_all(&mut track.head, tick, push_note_off(mailbox));
             self.channels.release(track.physical);
             track.physical = 0;
         }
@@ -248,8 +235,7 @@ impl TrackService {
     /// Note-offs only: the physical channels and the track records stay.
     pub fn release_notes(&mut self, sequence: u8, tick: u64, mailbox: &mut Mailbox) {
         for track in self.tracks[usize::from(sequence)].iter_mut() {
-            self.notes
-                .release_all(&mut track.head, tick, push_note_off(mailbox));
+            self.notes.release_all(&mut track.head, tick, push_note_off(mailbox));
         }
     }
 
@@ -279,11 +265,7 @@ impl TrackService {
         let t = &mut self.tracks[usize::from(event.sequence)][usize::from(event.track)];
         match event.kind {
             TrackEventKind::Controller { index, value } => {
-                if !t
-                    .config
-                    .parameters
-                    .set_controller(usize::from(index), value)
-                {
+                if !t.config.parameters.set_controller(usize::from(index), value) {
                     panic!("HLE controller outside track parameter record");
                 }
             }
@@ -338,11 +320,7 @@ impl TrackService {
                 }
             }
 
-            TrackEventKind::SequenceFade {
-                start,
-                target,
-                rate,
-            } => {
+            TrackEventKind::SequenceFade { start, target, rate } => {
                 let mix = &mut self.mix[usize::from(event.sequence)];
                 mix.set_level(start);
                 mix.fade_target = target;
@@ -387,8 +365,7 @@ impl TrackService {
     /// The sequence's BPM note pulse: steps every note duration of its tracks.
     pub fn note_pulse(&mut self, sequence: u8, tick: u64, mailbox: &mut Mailbox) {
         for track in self.tracks[usize::from(sequence)].iter_mut() {
-            self.notes
-                .step_durations(&mut track.head, tick, push_note_off(mailbox));
+            self.notes.step_durations(&mut track.head, tick, push_note_off(mailbox));
         }
     }
 
@@ -396,10 +373,7 @@ impl TrackService {
         let fading = self.active.iter().zip(&self.mix).enumerate();
         for (sequence, (&active, mix)) in fading {
             if active && mix.fade_step != 0 {
-                mailbox.push(Event::Track(TrackEvent::sequence_fade_step(
-                    tick,
-                    sequence as u8,
-                )));
+                mailbox.push(Event::Track(TrackEvent::sequence_fade_step(tick, sequence as u8)));
             }
         }
     }
@@ -438,11 +412,7 @@ mod tests {
     }
 
     fn sequence_event(kind: TrackEventKind) -> TrackEvent {
-        TrackEvent {
-            kind,
-            sequence: 3,
-            ..TrackEvent::default()
-        }
+        TrackEvent { kind, sequence: 3, ..TrackEvent::default() }
     }
 
     fn drained(mailbox: &mut Mailbox) -> Vec<Event> {
@@ -493,10 +463,7 @@ mod tests {
         service.stop_sequence(3, 77, &mut mailbox);
         assert_eq!(
             drained(&mut mailbox),
-            vec![Event::NoteOff(NoteOffEvent {
-                instance: 9,
-                tick: 77
-            })]
+            vec![Event::NoteOff(NoteOffEvent { instance: 9, tick: 77 })]
         );
     }
 
@@ -524,10 +491,7 @@ mod tests {
         assert_eq!(service.track(3, 0).sequence_volume, 127);
 
         service.fade_pulse(5, &mut mailbox);
-        assert_eq!(
-            drained(&mut mailbox),
-            vec![Event::Track(TrackEvent::sequence_fade_step(5, 3))]
-        );
+        assert_eq!(drained(&mut mailbox), vec![Event::Track(TrackEvent::sequence_fade_step(5, 3))]);
 
         service.apply_track(&sequence_event(TrackEventKind::SequenceFadeStep));
         assert_eq!(service.track(3, 0).sequence_volume, 0x7f);
