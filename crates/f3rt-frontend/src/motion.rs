@@ -5,6 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::capture_io::write_png_argb_sized;
+use crate::seeded_inputs::{ScheduleConfig, SeededScheduleInputSource};
 use f3rt_machine::Machine;
 use f3rt_machine::crc32::crc32_update;
 use f3rt_machine::machine::{FRAME_PIXELS, PIXEL_CLOCK};
@@ -191,6 +193,7 @@ fn hash(pixels: &[u32]) -> u32 {
     crc
 }
 
+#[cfg(test)]
 fn adler32(data: &[u8]) -> u32 {
     const MOD: u32 = 65521;
     let (mut a, mut b) = (1u32, 0u32);
@@ -205,66 +208,8 @@ fn adler32(data: &[u8]) -> u32 {
     (b << 16) | a
 }
 
-fn stored_deflate(data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(data.len() + data.len() / 65535 * 5 + 16);
-    out.extend([0x78, 0x01]);
-    let mut chunks = data.chunks(65535).peekable();
-    if chunks.peek().is_none() {
-        out.push(1);
-        out.extend(0u16.to_le_bytes());
-        out.extend(u16::MAX.to_le_bytes());
-    }
-    while let Some(chunk) = chunks.next() {
-        let final_block = chunks.peek().is_none();
-        out.push(u8::from(final_block));
-        let len = chunk.len() as u16;
-        out.extend(len.to_le_bytes());
-        out.extend((!len).to_le_bytes());
-        out.extend_from_slice(chunk);
-    }
-    out.extend(adler32(data).to_be_bytes());
-    out
-}
-
-fn png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-    out.extend((data.len() as u32).to_be_bytes());
-    let start = out.len();
-    out.extend_from_slice(kind);
-    out.extend_from_slice(data);
-    let crc = crc32_update(0, &out[start..]);
-    out.extend(crc.to_be_bytes());
-}
-
-/// `SDL_SavePNG` replacement: 8-bit RGBA, stored-deflate IDAT, no external crates.
-pub fn encode_png(pixels: &[u32], width: u32, height: u32) -> Vec<u8> {
-    const SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
-    let stride = width as usize * 4;
-    let mut raw = Vec::with_capacity((stride + 1) * height as usize);
-    for row in pixels
-        .chunks_exact(width.max(1) as usize)
-        .take(height as usize)
-    {
-        raw.push(0);
-        for &pixel in row {
-            raw.extend([
-                (pixel >> 16) as u8,
-                (pixel >> 8) as u8,
-                pixel as u8,
-                (pixel >> 24) as u8,
-            ]);
-        }
-    }
-    let mut ihdr = Vec::with_capacity(13);
-    ihdr.extend(width.to_be_bytes());
-    ihdr.extend(height.to_be_bytes());
-    ihdr.extend([8, 6, 0, 0, 0]);
-    let mut out = Vec::with_capacity(raw.len() + raw.len() / 65535 * 5 + 64);
-    out.extend(SIGNATURE);
-    png_chunk(&mut out, b"IHDR", &ihdr);
-    png_chunk(&mut out, b"IDAT", &stored_deflate(&raw));
-    png_chunk(&mut out, b"IEND", &[]);
-    out
-}
+/// Shared encoder alias so the tool's tests keep exercising PNG framing.
+pub use crate::capture_io::encode_png_argb as encode_png;
 
 fn png(
     path: &Path,
@@ -278,8 +223,7 @@ fn png(
         pixels.len() >= width as usize * height as usize,
         "Incomplete PNG pixel buffer"
     );
-    fs::write(path, encode_png(pixels, width, height))
-        .map_err(|e| format!("PNG write failed: {}: {e}", path.display()))
+    write_png_argb_sized(path, pixels, width, height)
 }
 
 fn text_sampling(
@@ -500,7 +444,7 @@ fn gpu_config(
 
 fn comparison(o: &Options, host: &dyn MotionHost) -> Result<(), String> {
     let mut m = host.create_strict_machine(&o.rom_dir, &o.set, true)?;
-    let mut schedule = SeededSchedule::new(
+    let mut schedule = SeededScheduleInputSource::new(
         o.seed,
         ScheduleConfig {
             versus: false,
@@ -813,149 +757,6 @@ fn snap(
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug)]
-struct ScheduleConfig {
-    versus: bool,
-    p1_coin_frame: u32,
-    p1_coin_duration: u32,
-    p2_coin_frame: u32,
-    p2_coin_duration: u32,
-    start_begin: u32,
-    start_end: u32,
-    start_period: u32,
-    start_pulse_len: u32,
-    p2_start_offset: u32,
-    mashing_begin: u32,
-    mashing_period: u32,
-}
-
-impl Default for ScheduleConfig {
-    fn default() -> Self {
-        Self {
-            versus: true,
-            p1_coin_frame: 700,
-            p1_coin_duration: 20,
-            p2_coin_frame: 740,
-            p2_coin_duration: 20,
-            start_begin: 800,
-            start_end: 2400,
-            start_period: 90,
-            start_pulse_len: 5,
-            p2_start_offset: 45,
-            mashing_begin: 1200,
-            mashing_period: 6,
-        }
-    }
-}
-
-/// `runner::SeededScheduleInputSource`: the seeded LCG gameplay schedule used by the tool.
-struct SeededSchedule {
-    seed: u64,
-    config: ScheduleConfig,
-    current_frame: u64,
-    rng1: u64,
-    rng2: u64,
-    p1_keys: [bool; 7],
-    p2_keys: [bool; 7],
-    current_words: [u16; 2],
-}
-
-impl SeededSchedule {
-    fn new(seed: u64, config: ScheduleConfig) -> Self {
-        let mut schedule = Self {
-            seed,
-            config,
-            current_frame: 0,
-            rng1: 0,
-            rng2: 0,
-            p1_keys: [false; 7],
-            p2_keys: [false; 7],
-            current_words: [0; 2],
-        };
-        schedule.reset();
-        schedule
-    }
-
-    fn reset(&mut self) {
-        self.current_frame = 0;
-        self.rng1 = self.seed;
-        self.rng2 = self.seed ^ 0x9e37_79b9_7f4a_7c15;
-        self.p1_keys.fill(false);
-        self.p2_keys.fill(false);
-        self.current_words = [0; 2];
-    }
-
-    fn advance_internal(&mut self, f: u64) {
-        let c = self.config;
-        let p1_coin = f >= u64::from(c.p1_coin_frame)
-            && f < u64::from(c.p1_coin_frame) + u64::from(c.p1_coin_duration);
-        let p2_coin = c.versus
-            && f >= u64::from(c.p2_coin_frame)
-            && f < u64::from(c.p2_coin_frame) + u64::from(c.p2_coin_duration);
-
-        let mut p1_start = false;
-        if f >= u64::from(c.start_begin) && f < u64::from(c.start_end) {
-            let phase = (f % u64::from(c.start_period)) as u32;
-            p1_start = phase < c.start_pulse_len;
-        }
-
-        let mut p2_start = false;
-        if c.versus && f >= u64::from(c.start_begin) && f < u64::from(c.start_end) {
-            let phase = (f % u64::from(c.start_period)) as u32;
-            p2_start = phase >= c.p2_start_offset && phase < c.p2_start_offset + c.start_pulse_len;
-        }
-
-        if f >= u64::from(c.mashing_begin) && f.is_multiple_of(u64::from(c.mashing_period)) {
-            self.rng1 = self
-                .rng1
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            let k1 = ((self.rng1 >> 33) % 7) as usize;
-            self.p1_keys[k1] = (self.rng1 >> 20) & 1 != 0;
-
-            if c.versus {
-                self.rng2 = self
-                    .rng2
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
-                let k2 = ((self.rng2 >> 33) % 7) as usize;
-                self.p2_keys[k2] = (self.rng2 >> 20) & 1 != 0;
-            }
-        }
-
-        let mut w1 = (if p1_coin { 0x100 } else { 0 }) | (if p1_start { 0x80 } else { 0 });
-        for (i, &pressed) in self.p1_keys.iter().enumerate() {
-            if pressed {
-                w1 |= 1 << i;
-            }
-        }
-
-        let mut w2 = (if p2_coin { 0x100 } else { 0 }) | (if p2_start { 0x80 } else { 0 });
-        if c.versus {
-            for (i, &pressed) in self.p2_keys.iter().enumerate() {
-                if pressed {
-                    w2 |= 1 << i;
-                }
-            }
-        }
-
-        self.current_words = [w1, w2];
-    }
-
-    fn step(&mut self, f: u64) -> [u16; 2] {
-        if f < self.current_frame {
-            self.reset();
-        }
-        while self.current_frame < f {
-            self.advance_internal(self.current_frame);
-            self.current_frame += 1;
-        }
-        self.advance_internal(f);
-        self.current_frame = f + 1;
-        self.current_words
-    }
-}
-
 fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -980,7 +781,7 @@ fn run(o: &Options, host: &dyn MotionHost) -> Result<(), String> {
     let mut ref_states: Vec<Vec<u8>> = Vec::new();
     {
         let mut reference = host.create_strict_machine(&o.rom_dir, &o.set, true)?;
-        let mut ref_schedule = SeededSchedule::new(
+        let mut ref_schedule = SeededScheduleInputSource::new(
             o.seed,
             ScheduleConfig {
                 versus: false,
@@ -1023,7 +824,7 @@ fn run(o: &Options, host: &dyn MotionHost) -> Result<(), String> {
     let mut canonical = vec![0u32; width * height];
     let mut out = vec![0u32; width * height];
     let mut repeat = vec![0u32; width * height];
-    let mut schedule = SeededSchedule::new(
+    let mut schedule = SeededScheduleInputSource::new(
         o.seed,
         ScheduleConfig {
             versus: false,

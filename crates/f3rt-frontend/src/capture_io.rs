@@ -107,11 +107,13 @@ fn png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     be32(out, checksum);
 }
 
-/// `write_png_argb`: 8-bit RGBA PNG framed with stored (uncompressed) deflate blocks.
-pub fn write_png_argb(path: &Path, pixels: &[u32]) -> Result<(), String> {
-    let height = (pixels.len() / NATIVE_WIDTH as usize) as u32;
-    let mut raw = Vec::with_capacity(pixels.len() * 4 + height as usize);
-    for row in pixels.chunks(NATIVE_WIDTH as usize) {
+/// 8-bit RGBA PNG with stored (uncompressed) deflate blocks.
+pub fn encode_png_argb(pixels: &[u32], width: u32, height: u32) -> Vec<u8> {
+    let mut raw = Vec::with_capacity((width as usize * 4 + 1) * height as usize);
+    for row in pixels
+        .chunks_exact(width.max(1) as usize)
+        .take(height as usize)
+    {
         raw.push(0); // filter: none
         for pixel in row {
             raw.extend_from_slice(&[
@@ -143,13 +145,30 @@ pub fn write_png_argb(path: &Path, pixels: &[u32]) -> Result<(), String> {
     let mut png = Vec::with_capacity(zlib.len() + 128);
     png.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
     let mut ihdr = Vec::with_capacity(13);
-    be32(&mut ihdr, NATIVE_WIDTH);
+    be32(&mut ihdr, width);
     be32(&mut ihdr, height);
     ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
     png_chunk(&mut png, b"IHDR", &ihdr);
     png_chunk(&mut png, b"IDAT", &zlib);
     png_chunk(&mut png, b"IEND", &[]);
-    std::fs::write(path, png).map_err(|_| format!("PNG write failed: {}", path.display()))
+    png
+}
+
+/// `write_png_argb`: 8-bit RGBA PNG framed with stored (uncompressed) deflate blocks.
+pub fn write_png_argb(path: &Path, pixels: &[u32]) -> Result<(), String> {
+    let height = (pixels.len() / NATIVE_WIDTH as usize) as u32;
+    write_png_argb_sized(path, pixels, NATIVE_WIDTH, height)
+}
+
+/// [`write_png_argb`] for any frame geometry (scaled/bordered captures and tools).
+pub fn write_png_argb_sized(
+    path: &Path,
+    pixels: &[u32],
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    std::fs::write(path, encode_png_argb(pixels, width, height))
+        .map_err(|_| format!("PNG write failed: {}", path.display()))
 }
 
 pub fn frame_name(frame: u64) -> String {
