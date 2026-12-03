@@ -1,6 +1,7 @@
 #include "f3rt/machine.hpp"
 #include "renderer/game/video.hpp"
 #include "sprites/sprite_system.hpp"
+#include "rust/cxx.h"
 #include <stdexcept>
 #include <utility>
 

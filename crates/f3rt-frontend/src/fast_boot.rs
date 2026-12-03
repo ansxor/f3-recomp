@@ -7,10 +7,9 @@ use f3rt_machine::Machine;
 use f3rt_video::GameVideoOptions;
 
 /// `GameBoot`: how a game decides its power-on self test is over.
-#[derive(Clone, Copy, Debug)]
-pub struct GameBoot {
+pub struct GameBoot<'a> {
     /// True at a frame boundary once power-on self-test and boot waits are over.
-    pub complete: fn(&Machine) -> bool,
+    pub complete: Box<dyn Fn(&Machine) -> bool + 'a>,
     /// Fail-safe: turbo stops after this many frames even if `complete` never fires.
     pub frame_limit: u32,
 }
@@ -18,17 +17,17 @@ pub struct GameBoot {
 /// Per-chunk audio sink for turbo boots.
 pub type AudioSink<'a> = Box<dyn FnMut(&[i16]) + 'a>;
 /// Cancellation probe polled every 30 turbo frames.
-pub type CancelCheck<'a> = Box<dyn Fn() -> bool + 'a>;
+pub type CancelCheck<'a> = Box<dyn FnMut() -> bool + 'a>;
 
 /// `FastBootRequest`.
 #[derive(Default)]
-pub struct FastBootRequest {
+pub struct FastBootRequest<'a> {
     pub eeprom_init: PathBuf,
     pub boot_cache: PathBuf,
     pub snapshot: GameVideoOptions,
     pub frame_budget: u64,
     pub audio: Option<AudioSink<'static>>,
-    pub cancelled: Option<CancelCheck<'static>>,
+    pub cancelled: Option<CancelCheck<'a>>,
 }
 
 /// `FastBootResult`.
@@ -57,8 +56,8 @@ impl Default for FastBootResult {
 
 pub fn run_fast_boot(
     machine: &mut Machine,
-    boot: &GameBoot,
-    mut request: FastBootRequest,
+    boot: &GameBoot<'_>,
+    mut request: FastBootRequest<'_>,
 ) -> Result<FastBootResult, String> {
     let mut result = FastBootResult::default();
     let mut eeprom_enabled = false;
@@ -119,7 +118,7 @@ pub fn run_fast_boot(
                     audio(&samples[..count * 2]);
                 }
             }
-            if let Some(cancelled) = request.cancelled.as_ref()
+            if let Some(cancelled) = request.cancelled.as_mut()
                 && result.frames % 30 == 0
                 && cancelled()
             {
@@ -213,7 +212,7 @@ mod tests {
         false
     }
 
-    fn request() -> FastBootRequest {
+    fn request() -> FastBootRequest<'static> {
         FastBootRequest::default()
     }
 
@@ -221,7 +220,7 @@ mod tests {
     fn completion_check_runs_before_the_first_frame() {
         let mut machine = fixture::machine();
         let boot = GameBoot {
-            complete: immediate,
+            complete: Box::new(immediate),
             frame_limit: 10,
         };
         let result = run_fast_boot(&mut machine, &boot, request()).expect("fast boot");
@@ -238,7 +237,7 @@ mod tests {
         // C++ `!machine.run_frame()` path, which reports the PC instead of spinning.
         machine.cpu.halted = 1;
         let boot = GameBoot {
-            complete: never,
+            complete: Box::new(never),
             frame_limit: 3,
         };
         let error = run_fast_boot(&mut machine, &boot, request()).unwrap_err();
@@ -250,7 +249,7 @@ mod tests {
         let mut budget = request();
         budget.frame_budget = 1;
         let boot = GameBoot {
-            complete: never,
+            complete: Box::new(never),
             frame_limit: 100,
         };
         let error = run_fast_boot(&mut machine, &boot, budget).unwrap_err();
@@ -263,7 +262,7 @@ mod tests {
         let mut unthrottled = request();
         unthrottled.frame_budget = 0;
         let boot = GameBoot {
-            complete: immediate,
+            complete: Box::new(immediate),
             frame_limit: 4,
         };
         let result = run_fast_boot(&mut machine, &boot, unthrottled).expect("fast boot");
@@ -277,7 +276,7 @@ mod tests {
         let mut request = request();
         request.boot_cache = dir.path().join("boot.state");
         let boot = GameBoot {
-            complete: immediate,
+            complete: Box::new(immediate),
             frame_limit: 10,
         };
         let result = run_fast_boot(&mut machine, &boot, request).expect("fast boot");
@@ -288,7 +287,7 @@ mod tests {
         let mut request = self::request();
         request.boot_cache = dir.path().join("boot.state");
         let boot = GameBoot {
-            complete: never,
+            complete: Box::new(never),
             frame_limit: 10,
         };
         let result = run_fast_boot(&mut machine, &boot, request).expect("cached boot");
@@ -306,7 +305,7 @@ mod tests {
         let mut request = self::request();
         request.boot_cache = cache;
         let boot = GameBoot {
-            complete: immediate,
+            complete: Box::new(immediate),
             frame_limit: 4,
         };
         let result = run_fast_boot(&mut machine, &boot, request).expect("fast boot");
@@ -321,7 +320,7 @@ mod tests {
         let mut request = self::request();
         request.eeprom_init = dir.path().join("nested/f3.eeprom");
         let boot = GameBoot {
-            complete: immediate,
+            complete: Box::new(immediate),
             frame_limit: 4,
         };
         let result = run_fast_boot(&mut machine, &boot, request).expect("fast boot");
@@ -333,7 +332,7 @@ mod tests {
         let mut request = self::request();
         request.eeprom_init = dir.path().join("f3.eeprom");
         let boot = GameBoot {
-            complete: never,
+            complete: Box::new(never),
             frame_limit: 2,
         };
         assert!(run_fast_boot(&mut machine, &boot, request).is_err());
@@ -350,7 +349,7 @@ mod tests {
         let mut request = self::request();
         request.eeprom_init = path;
         let boot = GameBoot {
-            complete: immediate,
+            complete: Box::new(immediate),
             frame_limit: 4,
         };
         let result = run_fast_boot(&mut machine, &boot, request).expect("fast boot");
@@ -361,7 +360,7 @@ mod tests {
     fn cancellation_is_polled_every_thirty_frames() {
         let mut machine = fixture::machine();
         let boot = GameBoot {
-            complete: never,
+            complete: Box::new(never),
             frame_limit: 1000,
         };
         let mut request = request();

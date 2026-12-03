@@ -1,5 +1,9 @@
-//! SDL-free renderer request types and validation, shared by the GPU backend and the ABI stubs.
+//! Renderer request types and host-side validation.
 
+use std::time::{Duration, Instant};
+
+#[cfg(feature = "gpu")]
+use super::sdl_gpu::GpuTexture;
 use crate::config::{GameVideoOptions, Geometry, SpriteList};
 use crate::game::ALL_LAYERS;
 
@@ -40,14 +44,6 @@ pub struct GpuVideoConfig {
     pub interpolation: VideoInterpolation,
     pub fields: InterpolationFields,
     pub rotation: u32,
-}
-
-/// Host-provided texture token. Only the presentation FFI boundary interprets it as a handle.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct GpuSurface {
-    pub texture: usize,
-    pub width: u32,
-    pub height: u32,
 }
 
 /// Presentation postprocessing preset.
@@ -99,10 +95,11 @@ pub enum PresentTiming {
     Canonical,
     /// Fixed alpha.
     Fixed(f32),
-    /// Live alpha sampled after acquisition: `elapsed_ns` measured from the native frame start on
-    /// the host monotonic clock until `present()` entry, plus the monotonic wait duration inside
-    /// `present()`. Keeping elapsed time relative avoids comparing epochs across C++ and Rust clocks.
-    Live { elapsed_ns: i64, period_ns: i64 },
+    /// Live alpha sampled after drawable acquisition.
+    Live {
+        frame_start: Instant,
+        period: Duration,
+    },
 }
 
 impl PresentTiming {
@@ -112,7 +109,7 @@ impl PresentTiming {
 }
 
 /// One presentation request. `capture_path` is borrowed for the call.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Default)]
 pub struct PresentRequest<'a> {
     /// Block for the swapchain and any display tick. False skips the frame when the GPU is busy:
     /// nothing is uploaded or rendered, and no fence is waited on.
@@ -120,40 +117,23 @@ pub struct PresentRequest<'a> {
     pub timing: PresentTiming,
     /// Empty: one full-window blit. Otherwise the left half shows this (already oriented)
     /// surface and the right half the presented game image.
-    pub left_pane: GpuSurface,
+    #[cfg(feature = "gpu")]
+    pub left_pane: Option<&'a GpuTexture>,
     /// One-shot PNG of the full-window composition submitted to the drawable.
     pub capture_path: Option<&'a str>,
 }
 
-impl Default for PresentRequest<'_> {
-    fn default() -> Self {
-        Self {
-            wait: false,
-            timing: PresentTiming::Canonical,
-            left_pane: GpuSurface::default(),
-            capture_path: None,
-        }
-    }
-}
-
-impl PresentRequest<'_> {
-    /// Live motion alpha is the elapsed fraction of the native frame period.
-    pub fn sample_alpha(&self, acquire_elapsed: std::time::Duration) -> Option<f32> {
-        match self.timing {
-            PresentTiming::Canonical => None,
-            PresentTiming::Fixed(alpha) => Some(alpha),
-            PresentTiming::Live {
-                elapsed_ns,
-                period_ns,
-            } => {
-                if period_ns <= 0 {
-                    return Some(1.0);
-                }
-                let total_ns = i128::from(elapsed_ns) + acquire_elapsed.as_nanos() as i128;
-                let elapsed = total_ns as f64 / 1.0e9;
-                let period = period_ns as f64 / 1.0e9;
-                Some((elapsed / period).clamp(0.0, 1.0) as f32)
-            }
+impl PresentTiming {
+    #[cfg(any(feature = "gpu", test))]
+    pub(super) fn sample_alpha(self, elapsed: impl FnOnce(Instant) -> Duration) -> Option<f32> {
+        match self {
+            Self::Canonical => None,
+            Self::Fixed(alpha) => Some(alpha),
+            Self::Live { period, .. } if period.is_zero() => Some(1.0),
+            Self::Live {
+                frame_start,
+                period,
+            } => Some((elapsed(frame_start).as_secs_f64() / period.as_secs_f64()).min(1.0) as f32),
         }
     }
 }
@@ -212,49 +192,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn live_alpha_is_sampled_from_relative_elapsed_duration() {
-        use std::time::Duration;
-        let live = PresentRequest {
-            timing: PresentTiming::Live {
-                elapsed_ns: 3_000_000,
-                period_ns: 10_000_000,
-            },
-            ..PresentRequest::default()
+    fn live_alpha_uses_the_frame_start_and_clamps_to_one_period() {
+        let frame_start = Instant::now();
+        let period = Duration::from_millis(10);
+        let live = PresentTiming::Live {
+            frame_start,
+            period,
         };
-        let alpha = live
-            .sample_alpha(Duration::from_millis(2))
-            .expect("live alpha");
-        assert!((alpha - 0.5).abs() < 1e-5, "alpha {alpha}");
-        // Past the period clamps to 1.0.
-        assert_eq!(live.sample_alpha(Duration::from_millis(20)), Some(1.0));
-        // A scheduled start still slightly in the future clamps to 0.0 until acquire crosses it.
-        let early = PresentRequest {
-            timing: PresentTiming::Live {
-                elapsed_ns: -4_000_000,
-                period_ns: 10_000_000,
-            },
-            ..PresentRequest::default()
+        for (offset, expected) in [(0, 0.0), (5, 0.5), (10, 1.0), (20, 1.0)] {
+            assert_eq!(
+                live.sample_alpha(
+                    |start| (frame_start + Duration::from_millis(offset)).duration_since(start)
+                ),
+                Some(expected)
+            );
+        }
+        assert_eq!(
+            live.sample_alpha(
+                |start| (frame_start - Duration::from_millis(1)).saturating_duration_since(start)
+            ),
+            Some(0.0)
+        );
+        let zero = PresentTiming::Live {
+            frame_start,
+            period: Duration::ZERO,
         };
-        assert_eq!(early.sample_alpha(Duration::from_millis(1)), Some(0.0));
-        let crossed = early
-            .sample_alpha(Duration::from_millis(6))
-            .expect("crossed alpha");
-        assert!((crossed - 0.2).abs() < 1e-5, "crossed {crossed}");
-
-        let zero = PresentRequest {
-            timing: PresentTiming::Live {
-                elapsed_ns: 0,
-                period_ns: 0,
-            },
-            ..PresentRequest::default()
-        };
-        assert_eq!(zero.sample_alpha(Duration::ZERO), Some(1.0));
-        let fixed = PresentRequest {
-            timing: PresentTiming::Fixed(0.25),
-            ..PresentRequest::default()
-        };
-        assert_eq!(fixed.sample_alpha(Duration::ZERO), Some(0.25));
-        assert_eq!(PresentRequest::default().sample_alpha(Duration::ZERO), None);
+        assert_eq!(zero.sample_alpha(|_| unreachable!()), Some(1.0));
+        assert_eq!(
+            PresentTiming::Fixed(0.25).sample_alpha(|_| unreachable!()),
+            Some(0.25)
+        );
+        assert_eq!(
+            PresentTiming::Canonical.sample_alpha(|_| unreachable!()),
+            None
+        );
     }
 
     #[test]

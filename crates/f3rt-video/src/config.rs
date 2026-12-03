@@ -170,7 +170,7 @@ impl PixelFormat {
     }
 }
 
-/// `f3rt::VideoScaleMode` from `runtime/renderer/scale.hpp`.
+/// How the render scale follows the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VideoScaleMode {
     Fixed,

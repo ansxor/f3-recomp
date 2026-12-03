@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
-    println!("cargo:rustc-check-cfg=cfg(has_imgui_sdl3_backend)");
     println!("cargo:rerun-if-changed=csrc/imgui_sdl3_adapter.cpp");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=SDL3_INCLUDE_DIR");
@@ -23,43 +22,14 @@ fn main() {
     }
     let gpu = env::var_os("CARGO_FEATURE_GPU").is_some();
 
-    let Some(imgui_root) = imgui_root() else {
-        println!(
-            "cargo:warning=f3rt-frontend: Dear ImGui sources not available; \
-             the SDL3 ImGui backend is disabled"
-        );
-        return;
-    };
+    let imgui_root =
+        imgui_root().expect("sdl feature requires Dear ImGui sources from dear-imgui-sys");
     let backends = env::var_os("DEP_DEAR_IMGUI_IMGUI_BACKENDS_PATH")
         .map(PathBuf::from)
         .unwrap_or_else(|| imgui_root.join("backends"));
-
-    if !backends.join("imgui_impl_sdl3.h").exists()
-        || !backends.join("imgui_impl_sdlrenderer3.h").exists()
-    {
-        println!(
-            "cargo:warning=f3rt-frontend: Dear ImGui SDL3 backend headers missing under {}; \
-             the SDL3 ImGui backend is disabled",
-            backends.display()
-        );
-        return;
-    }
-    if gpu && !backends.join("imgui_impl_sdlgpu3.h").exists() {
-        println!(
-            "cargo:warning=f3rt-frontend: Dear ImGui SDLGPU3 backend headers missing under {}; \
-             the SDL3 ImGui backend is disabled",
-            backends.display()
-        );
-        return;
-    }
-
-    let Some(sdl_include) = sdl3_include() else {
-        println!(
-            "cargo:warning=f3rt-frontend: SDL3 headers not found (set SDL3_INCLUDE_DIR or install \
-             SDL3 pkg-config); the SDL3 ImGui backend is disabled"
-        );
-        return;
-    };
+    let sdl_include = sdl3_include().expect(
+        "sdl feature requires SDL3 headers (set SDL3_INCLUDE_DIR or install SDL3 pkg-config)",
+    );
 
     for path in [
         backends.join("imgui_impl_sdl3.cpp"),
@@ -105,8 +75,6 @@ fn main() {
     }
     build.file("csrc/imgui_sdl3_adapter.cpp");
     build.compile("f3rt_imgui_sdl3_adapter");
-
-    println!("cargo:rustc-cfg=has_imgui_sdl3_backend");
 }
 
 fn imgui_root() -> Option<PathBuf> {

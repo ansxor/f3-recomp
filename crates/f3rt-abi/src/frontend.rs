@@ -7,7 +7,6 @@
 
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Arc, Mutex};
 
 use f3rt_frontend::app::{FrontendHost as AppHost, FrontendOracle, LoadedRomSet};
@@ -76,6 +75,8 @@ mod ffi {
         offset: u16,
     }
 
+    // SAFETY: the C++ host implements these signatures and borrows Rust slices only during
+    // each call. SyncHost holds the pinned host exclusively until the scoped frontend returns.
     unsafe extern "C++" {
         include!("f3rt/bridge_frontend_host.hpp");
 
@@ -143,56 +144,43 @@ mod ffi {
     }
 }
 
-/// The one host per process, for the free `GameBoot::complete` callback.
-static GAME_BOOT_HOST: AtomicPtr<ffi::FrontendHost> = AtomicPtr::new(std::ptr::null_mut());
+struct HostBorrow<'a>(Pin<&'a mut ffi::FrontendHost>);
 
-struct HostPtr(*mut ffi::FrontendHost);
+// SAFETY: generated host methods may run on the presenter or the emulation worker. The exclusive
+// borrow outlives both, and every access, including the boot predicate, takes the same mutex.
+unsafe impl Send for HostBorrow<'_> {}
 
-// SAFETY: the raw pointer is only dereferenced while the surrounding `Mutex` is held, and the C++
-// host outlives every thread the frontend starts (it is a stack object in `main`).
-unsafe impl Send for HostPtr {}
-unsafe impl Sync for HostPtr {}
-
-/// Synchronized view of the C++ host shared by the emulation, presenter and motion threads.
-pub struct SyncHost {
-    host: Arc<Mutex<HostPtr>>,
+struct SyncHost<'a> {
+    host: Mutex<HostBorrow<'a>>,
     roms: Mutex<Option<Arc<OracleRoms>>>,
     default_set: String,
     default_rom_dir: String,
     build_identity: String,
 }
 
-impl SyncHost {
-    fn new(host: Pin<&mut ffi::FrontendHost>) -> Arc<SyncHost> {
-        let mut pinned = host;
-        // SAFETY: the C++ host is never moved out of its stack slot for the process lifetime.
-        let ptr = unsafe { pinned.as_mut().get_unchecked_mut() as *mut ffi::FrontendHost };
-        // SAFETY: no other thread exists yet; the host is fully constructed.
-        let reference = unsafe { &*ptr };
+impl<'a> SyncHost<'a> {
+    fn new(host: Pin<&'a mut ffi::FrontendHost>) -> Self {
+        let reference = host.as_ref().get_ref();
         let default_set = reference.default_set();
         let default_rom_dir = reference.default_rom_dir();
         let build_identity = reference.build_identity();
-        GAME_BOOT_HOST.store(ptr, Ordering::Release);
-        Arc::new(SyncHost {
-            host: Arc::new(Mutex::new(HostPtr(ptr))),
+        Self {
+            host: Mutex::new(HostBorrow(host)),
             roms: Mutex::new(None),
             default_set,
             default_rom_dir,
             build_identity,
-        })
+        }
     }
 
     fn with_ref<T>(&self, f: impl FnOnce(&ffi::FrontendHost) -> T) -> T {
         let guard = self.host.lock().expect("frontend host lock");
-        // SAFETY: the mutex serializes every access to the host.
-        f(unsafe { &*guard.0 })
+        f(guard.0.as_ref().get_ref())
     }
 
     fn with_mut<T>(&self, f: impl FnOnce(Pin<&mut ffi::FrontendHost>) -> T) -> T {
         let mut guard = self.host.lock().expect("frontend host lock");
-        // SAFETY: the C++ host is pinned in its stack slot and the mutex serializes access.
-        let pinned = unsafe { Pin::new_unchecked(&mut *guard.0) };
-        f(pinned)
+        f(guard.0.as_mut())
     }
 }
 
@@ -228,17 +216,7 @@ fn out_video_config(value: &RVideoConfig) -> ffi::VideoConfig {
     }
 }
 
-fn boot_complete(machine: &Machine) -> bool {
-    let host = GAME_BOOT_HOST.load(Ordering::Acquire);
-    if host.is_null() {
-        return false;
-    }
-    // SAFETY: the pointer is installed once per process for this host's lifetime; the method only
-    // reads the game boot predicate.
-    unsafe { (*host).game_boot_complete(machine.cpu.as_ptr() as usize, &machine.ram.0[..]) }
-}
-
-impl AppHost for SyncHost {
+impl AppHost for SyncHost<'_> {
     fn default_set(&self) -> &str {
         &self.default_set
     }
@@ -350,18 +328,22 @@ impl AppHost for SyncHost {
         m.install_sprite_tracker(&writes, &resets, full_detail);
     }
 
-    fn game_boot(&self) -> Option<GameBoot> {
+    fn game_boot(&self) -> Option<GameBoot<'_>> {
         if !self.with_ref(ffi::FrontendHost::has_game_boot) {
             return None;
         }
         let frame_limit = self.with_ref(ffi::FrontendHost::game_boot_frame_limit);
         Some(GameBoot {
-            complete: boot_complete,
+            complete: Box::new(|machine| {
+                self.with_ref(|host| {
+                    host.game_boot_complete(machine.cpu.as_ptr() as usize, &machine.ram[..])
+                })
+            }),
             frame_limit,
         })
     }
 
-    fn create_oracle(&self, m: &Machine) -> Option<Box<dyn FrontendOracle + Send>> {
+    fn create_oracle(&self, m: &Machine) -> Option<Box<dyn FrontendOracle + Send + '_>> {
         let roms = self.roms.lock().expect("frontend rom cache lock").clone()?;
         let video = out_video_config(&m.roms.video);
         let initialized = self.with_mut(|host| {
@@ -378,7 +360,7 @@ impl AppHost for SyncHost {
         }
         let pixels = NATIVE_WIDTH as usize * m.roms.video.visible_height as usize;
         Some(Box::new(Oracle {
-            host: self.host.clone(),
+            host: self,
             oracle_pixels: vec![0; pixels],
             composite: vec![0; pixels],
             height: m.roms.video.visible_height,
@@ -429,7 +411,7 @@ impl AppHost for SyncHost {
 }
 
 #[cfg(feature = "gpu")]
-impl f3rt_frontend::motion::MotionHost for SyncHost {
+impl f3rt_frontend::motion::MotionHost for SyncHost<'_> {
     fn create_strict_machine(
         &self,
         rom_dir: &Path,
@@ -463,8 +445,8 @@ impl f3rt_frontend::motion::MotionHost for SyncHost {
 }
 
 /// Independent FDP oracle driven through the C++ `Video` and compared in Rust.
-struct Oracle {
-    host: Arc<Mutex<HostPtr>>,
+struct Oracle<'host, 'cpp> {
+    host: &'host SyncHost<'cpp>,
     oracle_pixels: Vec<u32>,
     composite: Vec<u32>,
     height: u32,
@@ -472,24 +454,13 @@ struct Oracle {
     mismatches: u64,
 }
 
-impl Oracle {
-    fn with_mut<T>(
-        &mut self,
-        f: impl FnOnce(Pin<&mut ffi::FrontendHost>, &mut Vec<u32>) -> T,
-    ) -> T {
-        let mut guard = self.host.lock().expect("frontend host lock");
-        // SAFETY: the C++ host is pinned in its stack slot and the mutex serializes access.
-        let pinned = unsafe { Pin::new_unchecked(&mut *guard.0) };
-        f(pinned, &mut self.oracle_pixels)
-    }
-}
-
-impl FrontendOracle for Oracle {
+impl FrontendOracle for Oracle<'_, '_> {
     fn step(&mut self, m: &mut Machine) {
         let palette = &m.palette[..];
         let graphics = &m.graphics[..];
         let control = &m.control[..];
-        self.with_mut(|host, pixels| host.oracle_step(palette, graphics, control, pixels));
+        self.host
+            .with_mut(|host| host.oracle_step(palette, graphics, control, &mut self.oracle_pixels));
     }
 
     fn oracle_pixels(&self) -> &[u32] {
@@ -581,10 +552,7 @@ impl FrontendOracle for Oracle {
     }
 
     fn reset(&mut self) {
-        let mut guard = self.host.lock().expect("frontend host lock");
-        // SAFETY: the C++ host is pinned in its stack slot and the mutex serializes access.
-        let pinned = unsafe { Pin::new_unchecked(&mut *guard.0) };
-        pinned.oracle_reset();
+        self.host.with_mut(|host| host.oracle_reset());
         self.frames = 0;
         self.mismatches = 0;
     }
@@ -592,7 +560,7 @@ impl FrontendOracle for Oracle {
 
 fn run_frontend(args: &[String], host: Pin<&mut ffi::FrontendHost>) -> i32 {
     let sync = SyncHost::new(host);
-    match f3rt_frontend::app::run_frontend(sync.as_ref(), args) {
+    match f3rt_frontend::app::run_frontend(&sync, args) {
         Ok(()) => 0,
         Err(error) => {
             eprintln!("f3rt: {error}");
@@ -604,7 +572,7 @@ fn run_frontend(args: &[String], host: Pin<&mut ffi::FrontendHost>) -> i32 {
 #[cfg(feature = "gpu")]
 fn run_motion(args: &[String], host: Pin<&mut ffi::FrontendHost>) -> i32 {
     let sync = SyncHost::new(host);
-    f3rt_frontend::motion::cmd_motion(args, sync.as_ref())
+    f3rt_frontend::motion::cmd_motion(args, &sync)
 }
 
 #[cfg(not(feature = "gpu"))]

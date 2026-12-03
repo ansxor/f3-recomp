@@ -8,7 +8,7 @@ use f3rt_video::game::VideoStage;
 use f3rt_video::game::scene_snapshot::SceneSnapshot;
 
 use crate::cpu_abi::{self, F3Cpu};
-use crate::machine::{AlignedRam, MachineState};
+use crate::machine::{AlignedRam, Machine, MachineState};
 
 /// Zeroed, 8-byte-aligned work RAM on the heap.
 pub fn boxed_zeroed_ram() -> Box<AlignedRam> {
@@ -220,6 +220,48 @@ impl SnapshotSlot {
     pub fn get_mut(&mut self) -> Option<&mut SceneSnapshot> {
         // SAFETY: guaranteed by `SnapshotSlot::from_raw`.
         Some(unsafe { self.0.as_mut() })
+    }
+}
+
+struct SnapshotCapture<'a> {
+    machine: &'a mut Machine,
+    _target: std::marker::PhantomData<&'a mut SceneSnapshot>,
+}
+
+impl<'a> SnapshotCapture<'a> {
+    fn new(machine: &'a mut Machine, target: &'a mut SceneSnapshot) -> Self {
+        // SAFETY: this private guard borrows the target exclusively until it clears the slot.
+        machine.snapshot_target = unsafe { SnapshotSlot::from_raw(target) };
+        Self {
+            machine,
+            _target: std::marker::PhantomData,
+        }
+    }
+}
+
+impl Drop for SnapshotCapture<'_> {
+    fn drop(&mut self) {
+        self.machine.snapshot_target = None;
+    }
+}
+
+impl Machine {
+    pub fn run_frame_into(&mut self, target: Option<&mut SceneSnapshot>) -> Result<bool, String> {
+        match target {
+            Some(target) => SnapshotCapture::new(self, target).machine.run_frame(),
+            None => self.run_frame(),
+        }
+    }
+
+    pub fn load_state_into(
+        &mut self,
+        bytes: &[u8],
+        target: Option<&mut SceneSnapshot>,
+    ) -> Result<(), String> {
+        match target {
+            Some(target) => SnapshotCapture::new(self, target).machine.load_state(bytes),
+            None => self.load_state(bytes),
+        }
     }
 }
 

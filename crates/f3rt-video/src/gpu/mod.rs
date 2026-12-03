@@ -24,17 +24,16 @@ mod scene_pass;
 mod sdl_gpu;
 #[cfg(feature = "gpu")]
 mod shaders;
-#[cfg(not(feature = "gpu"))]
-mod stub;
 #[cfg(feature = "gpu")]
 mod video;
 
 pub use api::{
-    GpuSurface, GpuVideoConfig, InterpolationFields, Postprocess, PresentRequest, PresentTiming,
-    RenderRequest, VideoInterpolation,
+    GpuVideoConfig, InterpolationFields, Postprocess, PresentRequest, PresentTiming, RenderRequest,
+    VideoInterpolation,
 };
 pub use motion::{GpuMotionHistory, MotionInterpolationStats, MotionResult, MotionState};
-#[cfg(not(feature = "gpu"))]
-pub use stub::{GpuTexture, GpuVideo};
 #[cfg(feature = "gpu")]
-pub use {sdl_gpu::GpuTexture, video::GpuVideo};
+pub use {
+    sdl_gpu::{GpuDevice, GpuTexture, Overlay, OverlayTarget},
+    video::GpuVideo,
+};

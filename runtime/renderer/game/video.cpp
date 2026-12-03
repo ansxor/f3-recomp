@@ -1,6 +1,7 @@
 #include "renderer/game/video.hpp"
 #include "generated_config/enhancements.hpp"
 #include "f3rt/machine.hpp"
+#include "rust/cxx.h"
 #include <ostream>
 #include <stdexcept>
 

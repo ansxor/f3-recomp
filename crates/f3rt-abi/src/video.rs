@@ -7,15 +7,9 @@ use f3rt_video::config::{GameVideoOptions as RVOptions, PixelFormat as RVPixelFo
 use f3rt_video::decode as rdecode;
 use f3rt_video::game::enhancements::{RenderEnhancements as REnhancements, SpriteGroupsView};
 use f3rt_video::game::flicker_hold as rflicker;
-use f3rt_video::game::video::{
-    FrameSpritePresentation, GameVideo as RGameVideo, SpriteEnhancements, VideoStage,
-};
+use f3rt_video::game::video::GameVideo as RGameVideo;
 use f3rt_video::game::{SceneRow as RSceneRow, SceneSprite as RSceneSprite};
 
-use std::pin::Pin;
-
-// CXX generates Rust ABI shims with the existing C++ argument lists.
-#[allow(clippy::too_many_arguments)]
 #[cxx::bridge(namespace = "f3rt::rust_video")]
 mod ffi {
     /// `f3rt::VideoConfig`.
@@ -132,29 +126,8 @@ mod ffi {
         group_pc: u32,
     }
 
-    /// `f3rt::MotionInterpolationStats`.
-    struct MotionInterpolationStats {
-        sprites: u32,
-        playfield_rows: u32,
-        text_rows: u32,
-        moving_sprites: u32,
-        moving_playfield_rows: u32,
-        moving_text_rows: u32,
-        rejected_sprites: u32,
-        rejected_rows: u32,
-        sprite_count_rejections: u32,
-        sprite_group_rejections: u32,
-        sprite_transform_rejections: u32,
-        sprite_jump_rejections: u32,
-        row_control_rejections: u32,
-        row_transform_rejections: u32,
-        row_jump_rejections: u32,
-        paired: bool,
-        alpha: f32,
-    }
-
     struct MotionResult {
-        stats: MotionInterpolationStats,
+        paired: bool,
         sprite_x: [i32; 4096],
         sprite_y: [i32; 4096],
     }
@@ -170,82 +143,14 @@ mod ffi {
         trail_count: u32,
     }
 
-    /// Scanout geometry (`f3rt::geometry`) for the GPU renderer, which carries it as data.
-    struct GpuGeometry {
-        first_line: u32,
-        height: u32,
-    }
-
-    /// `f3rt::RenderRequest`.
-    struct GpuRenderRequest {
-        sprites: SpriteList,
-        layer_mask: u32,
-        has_alpha: bool,
-        alpha: f32,
-        postprocess: bool,
-    }
-
-    /// `f3rt::PresentTiming` reduced to an ABI tag plus its payload.
-    enum GpuPresentTiming {
-        Canonical,
-        Fixed,
-        Live,
-    }
-
-    /// `f3rt::PresentRequest`; `capture_path` is empty when unset.
-    struct GpuPresentRequest {
-        wait: bool,
-        timing: GpuPresentTiming,
-        alpha: f32,
-        elapsed_ns: i64,
-        period_ns: i64,
-        left_pane_handle: usize,
-        left_pane_width: u32,
-        left_pane_height: u32,
-        capture_path: String,
-    }
-
-    enum VideoInterpolation {
-        Off,
-        Linear,
-        Fit,
-    }
-
-    enum InterpolationFields {
-        None,
-        Geometry,
-        Palette,
-        All,
-    }
-
     enum SpriteList {
         Presented,
         Canonical,
     }
 
-    /// `f3rt::VideoScaleMode` (`renderer/scale.hpp`).
-    enum VideoScaleMode {
-        Fixed,
-        Auto,
-        AutoInteger,
-    }
-
-    enum Postprocess {
-        Off,
-        Crt,
-        User,
-    }
-
     enum PixelFormat {
         Argb8888,
         Rgba8888,
-    }
-
-    unsafe extern "C++" {
-        include!("f3rt/bridge_video_host.hpp");
-
-        type ProbeHost;
-        fn enter(self: Pin<&mut ProbeHost>, stage: u8);
     }
 
     extern "Rust" {
@@ -324,56 +229,6 @@ mod ffi {
     }
 
     extern "Rust" {
-        type GameVideo;
-        fn new_game_video(video: VideoConfig) -> Box<GameVideo>;
-        fn reset(&mut self, assets: &GraphicsAssets);
-        fn reset_with(
-            &mut self,
-            assets: &GraphicsAssets,
-            enhancements: Pin<&mut RenderEnhancements>,
-        );
-        #[allow(clippy::too_many_arguments)]
-        fn render_frame(
-            &mut self,
-            assets: &GraphicsAssets,
-            graphics: &[u8],
-            control: &[u8],
-            palette: &[u8],
-            frame: u64,
-            presentation: &SpritePresentation,
-            probe: Pin<&mut ProbeHost>,
-            enhancements: Pin<&mut RenderEnhancements>,
-            tracker: usize,
-            ram: &[u8],
-            rom: &[u8],
-            target: &mut SceneSnapshot,
-        );
-        fn materialize_native(&mut self, assets: &GraphicsAssets, target: &SceneSnapshot);
-        fn native_pixels(&self) -> &[u32];
-        fn set_native_pixels(&mut self, pixels: &[u32]);
-        fn state_size(&self) -> usize;
-        fn save_state(&mut self, dst: &mut [u8], assets: &GraphicsAssets) -> Result<()>;
-        fn load_state(
-            &mut self,
-            src: &[u8],
-            enhancements: Pin<&mut RenderEnhancements>,
-            target: &mut SceneSnapshot,
-        ) -> Result<()>;
-        fn report(&self) -> String;
-        fn row(&self, screen_y: u32) -> SceneRow;
-        fn playfield_pixel(
-            &self,
-            layer: u32,
-            x: i32,
-            y: i32,
-            flipped: bool,
-            assets: &GraphicsAssets,
-            alt: bool,
-        ) -> ScenePixel;
-        fn text_pixel(&self, x: i32, y: i32, flipped: bool) -> ScenePixel;
-        fn raster_sprites(&self, assets: &GraphicsAssets, plane: &mut [u16]);
-        fn sprite_list(&self, out: &mut [SceneSprite]) -> usize;
-
         // Free functions over a machine-owned `GameVideo` handle. C++ keeps the video inside
         // `rust_machine::Machine`; the façade reborrows it for the duration of each query.
         fn release_render_enhancements(enhancements: Box<RenderEnhancements>) -> usize;
@@ -419,69 +274,16 @@ mod ffi {
     }
 
     extern "Rust" {
-        type GpuVideo;
-        /// Initialize the SDL video subsystem for an offscreen GPU render (tests/tools).
+        type GpuReference;
         fn gpu_init_video() -> Result<()>;
-        unsafe fn new_gpu_video(
-            window: usize,
-            options: GameVideoOptions,
-            geometry: GpuGeometry,
-            playfield_assets: &[u8],
-            sprite_assets: &[u8],
-            linear: bool,
-            vsync: bool,
-            interpolation: VideoInterpolation,
-            fields: InterpolationFields,
-            rotation: u32,
-        ) -> Result<Box<GpuVideo>>;
-        fn driver(&self) -> String;
-
-        fn set_scale(&mut self, scale: u32) -> Result<()>;
-        fn set_scale_mode(&mut self, mode: VideoScaleMode);
-        fn presented_frames(&self) -> u64;
-        fn device(&self) -> usize;
-        fn set_linear(&mut self, linear: bool);
-        fn set_interpolation(
-            &mut self,
-            mode: VideoInterpolation,
-            fields: InterpolationFields,
-        ) -> Result<()>;
-        unsafe fn set_overlay(&mut self, callback: usize, userdata: usize);
-        fn set_postprocess(&mut self, preset: Postprocess, user_shader: &str) -> Result<()>;
-        fn postprocess(&self) -> Postprocess;
-        fn render(
-            &mut self,
-            scene: &SceneSnapshot,
-            output: &mut [u32],
-            request: &GpuRenderRequest,
-        ) -> Result<()>;
-        unsafe fn present(
-            &mut self,
-            scene: &SceneSnapshot,
-            request: &GpuPresentRequest,
-        ) -> Result<bool>;
-        fn capture_surface(
-            &mut self,
-            scene: &SceneSnapshot,
-            destination: &mut GpuTexture,
-        ) -> Result<()>;
-        fn capture_motion(&mut self, scene: &SceneSnapshot, frame: u64) -> Result<()>;
-        fn reset_motion(&mut self);
-        fn last_motion(&self) -> MotionInterpolationStats;
-        fn pace_motion(&mut self) -> bool;
-        fn last_presented(&self) -> bool;
-        fn display_hz(&self) -> f64;
-        fn display_callback_hz(&self) -> f64;
-        fn requested_display_hz(&self) -> f64;
-        fn save_surface(&mut self, path: &str) -> Result<()>;
-    }
-
-    extern "Rust" {
-        type GpuTexture;
-        fn new_gpu_texture() -> Box<GpuTexture>;
-        fn texture_handle(&self) -> usize;
-        fn texture_width(&self) -> u32;
-        fn texture_height(&self) -> u32;
+        fn new_gpu_reference(
+            border: u32,
+            visible_y: u32,
+            visible_height: u32,
+            playfield_tiles: &[u8],
+            sprite_tiles: &[u8],
+        ) -> Result<Box<GpuReference>>;
+        fn render(&mut self, scene: &SceneSnapshot, output: &mut [u32]) -> Result<()>;
     }
 
     extern "Rust" {
@@ -509,18 +311,6 @@ mod ffi {
             out: &mut Vec<SceneSprite>,
         );
     }
-}
-
-fn video_interpolation(value: ffi::VideoInterpolation) -> v::gpu::VideoInterpolation {
-    match value.repr {
-        1 => v::gpu::VideoInterpolation::Linear,
-        2 => v::gpu::VideoInterpolation::Fit,
-        _ => v::gpu::VideoInterpolation::Off,
-    }
-}
-
-fn interpolation_fields(value: ffi::InterpolationFields) -> v::gpu::InterpolationFields {
-    v::gpu::InterpolationFields::from_bits_truncate(value.repr)
 }
 
 fn sprite_list(value: ffi::SpriteList) -> RVSpriteList {
@@ -695,28 +485,6 @@ fn out_scene_pixel(value: v::game::scene::ScenePixel) -> ffi::ScenePixel {
     }
 }
 
-fn out_motion_stats(value: &v::gpu::MotionInterpolationStats) -> ffi::MotionInterpolationStats {
-    ffi::MotionInterpolationStats {
-        sprites: value.sprites,
-        playfield_rows: value.playfield_rows,
-        text_rows: value.text_rows,
-        moving_sprites: value.moving_sprites,
-        moving_playfield_rows: value.moving_playfield_rows,
-        moving_text_rows: value.moving_text_rows,
-        rejected_sprites: value.rejected_sprites,
-        rejected_rows: value.rejected_rows,
-        sprite_count_rejections: value.sprite_count_rejections,
-        sprite_group_rejections: value.sprite_group_rejections,
-        sprite_transform_rejections: value.sprite_transform_rejections,
-        sprite_jump_rejections: value.sprite_jump_rejections,
-        row_control_rejections: value.row_control_rejections,
-        row_transform_rejections: value.row_transform_rejections,
-        row_jump_rejections: value.row_jump_rejections,
-        paired: value.paired,
-        alpha: value.alpha,
-    }
-}
-
 fn new_graphics_assets() -> Box<GraphicsAssets> {
     GraphicsAssets::new_graphics_assets()
 }
@@ -727,10 +495,6 @@ fn new_sprite_presentation() -> Box<SpritePresentation> {
 
 fn new_scene_snapshot(video: ffi::VideoConfig) -> Box<SceneSnapshot> {
     SceneSnapshot::new_scene_snapshot(video)
-}
-
-fn new_game_video(video: ffi::VideoConfig) -> Box<GameVideo> {
-    GameVideo::new_game_video(video)
 }
 
 fn new_motion_history(options: ffi::GameVideoOptions) -> Box<GpuMotionHistory> {
@@ -1122,165 +886,6 @@ impl RenderEnhancements {
     }
 }
 
-pub struct GameVideo {
-    inner: RGameVideo,
-}
-
-fn video_stage_index(stage: VideoStage) -> u8 {
-    match stage {
-        VideoStage::Idle => 0,
-        VideoStage::Decode => 1,
-        VideoStage::Scene => 2,
-        VideoStage::Capture => 3,
-        VideoStage::Latch => 4,
-    }
-}
-
-impl GameVideo {
-    fn new_game_video(video: ffi::VideoConfig) -> Box<Self> {
-        Box::new(Self {
-            inner: RGameVideo::new(&video_config(&video), None),
-        })
-    }
-
-    fn reset(&mut self, assets: &GraphicsAssets) {
-        self.inner.reset(&assets.inner);
-    }
-
-    fn reset_with(&mut self, assets: &GraphicsAssets, enhancements: Pin<&mut RenderEnhancements>) {
-        let enhancements = enhancements.get_mut();
-        self.inner
-            .reset_with(&assets.inner, Some(&mut enhancements.inner));
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn render_frame(
-        &mut self,
-        assets: &GraphicsAssets,
-        graphics: &[u8],
-        control: &[u8],
-        palette: &[u8],
-        frame: u64,
-        presentation: &SpritePresentation,
-        mut probe: Pin<&mut ffi::ProbeHost>,
-        enhancements: Pin<&mut RenderEnhancements>,
-        tracker: usize,
-        ram: &[u8],
-        rom: &[u8],
-        target: &mut SceneSnapshot,
-    ) {
-        let vram = v::game::VideoRam {
-            graphics,
-            control,
-            frame,
-            palette,
-        };
-        let view = rdecode::SpritePresentation {
-            groups: &presentation.groups,
-        };
-        let mut stage_cb = |stage| probe.as_mut().enter(video_stage_index(stage));
-        let enhancements = enhancements.get_mut();
-        self.inner.render_frame_with(
-            &vram,
-            &assets.inner,
-            FrameSpritePresentation {
-                decode: view,
-                enhancements: Some(&mut enhancements.inner as &mut dyn SpriteEnhancements),
-                groups: groups_view(tracker, ram, rom),
-            },
-            Some(&mut stage_cb),
-            Some(&mut target.inner),
-        );
-    }
-
-    fn materialize_native(&mut self, assets: &GraphicsAssets, target: &SceneSnapshot) {
-        self.inner
-            .materialize_native_from(&assets.inner, Some(&target.inner));
-    }
-
-    fn native_pixels(&self) -> &[u32] {
-        self.inner.native_pixels()
-    }
-
-    fn set_native_pixels(&mut self, pixels: &[u32]) {
-        self.inner.set_native_pixels(pixels);
-    }
-
-    fn state_size(&self) -> usize {
-        self.inner.state_size()
-    }
-
-    fn save_state(&mut self, dst: &mut [u8], assets: &GraphicsAssets) -> Result<(), String> {
-        self.inner.save_state(dst, &assets.inner)
-    }
-
-    fn load_state(
-        &mut self,
-        src: &[u8],
-        enhancements: Pin<&mut RenderEnhancements>,
-        target: &mut SceneSnapshot,
-    ) -> Result<(), String> {
-        let enhancements = enhancements.get_mut();
-        self.inner.load_state_with(
-            src,
-            Some(&mut target.inner),
-            Some(&mut enhancements.inner as &mut dyn SpriteEnhancements),
-        )
-    }
-
-    fn report(&self) -> String {
-        let mut out = String::new();
-        self.inner.report(&mut out);
-        out
-    }
-
-    fn row(&self, screen_y: u32) -> ffi::SceneRow {
-        out_scene_row(self.inner.lines().row(screen_y as usize))
-    }
-
-    fn playfield_pixel(
-        &self,
-        layer: u32,
-        x: i32,
-        y: i32,
-        flipped: bool,
-        assets: &GraphicsAssets,
-        alt: bool,
-    ) -> ffi::ScenePixel {
-        out_scene_pixel(self.inner.tiles().playfield_pixel(
-            layer as usize,
-            x,
-            y,
-            flipped,
-            assets.inner.playfield_tiles(),
-            alt,
-        ))
-    }
-
-    fn text_pixel(&self, x: i32, y: i32, flipped: bool) -> ffi::ScenePixel {
-        out_scene_pixel(self.inner.text().pixel(x, y, flipped, false))
-    }
-
-    fn raster_sprites(&self, assets: &GraphicsAssets, plane: &mut [u16]) {
-        plane.fill(0);
-        let seed = self.inner.sprites().trail_seed();
-        let count = seed.len().min(plane.len());
-        plane[..count].copy_from_slice(&seed[..count]);
-        self.inner
-            .sprites()
-            .raster(assets.inner.sprite_tiles(), plane, RVOptions::default());
-    }
-
-    fn sprite_list(&self, out: &mut [ffi::SceneSprite]) -> usize {
-        let sprites = self.inner.sprites().sprites();
-        let count = sprites.len().min(out.len());
-        for (dst, src) in out.iter_mut().zip(sprites.iter()).take(count) {
-            *dst = out_scene_sprite(src);
-        }
-        count
-    }
-}
-
 impl RenderEnhancements {
     /// Move the configured pipeline into a machine-owned `GameVideo`.
     pub(crate) fn into_inner(self) -> REnhancements {
@@ -1441,262 +1046,89 @@ impl GpuMotionHistory {
     fn apply(&self, scene: &SceneSnapshot, alpha: f32) -> ffi::MotionResult {
         let result = self.inner.apply(&scene.inner, alpha);
         ffi::MotionResult {
-            stats: out_motion_stats(&result.stats),
+            paired: result.stats.paired,
             sprite_x: result.state.sprite_x,
             sprite_y: result.state.sprite_y,
         }
     }
 }
 
-fn gpu_geometry(value: &ffi::GpuGeometry) -> v::config::Geometry {
-    v::config::Geometry {
-        visible_y: value.first_line,
-        visible_height: value.height,
-    }
-}
-
-fn rust_postprocess(value: ffi::Postprocess) -> v::gpu::Postprocess {
-    match value.repr {
-        1 => v::gpu::Postprocess::Crt,
-        2 => v::gpu::Postprocess::User,
-        _ => v::gpu::Postprocess::Off,
-    }
-}
-
-fn abi_postprocess(value: v::gpu::Postprocess) -> ffi::Postprocess {
-    ffi::Postprocess {
-        repr: match value {
-            v::gpu::Postprocess::Off => 0,
-            v::gpu::Postprocess::Crt => 1,
-            v::gpu::Postprocess::User => 2,
-        },
-    }
-}
-
-pub struct GpuVideo {
+pub struct GpuReference {
+    #[cfg(feature = "gpu")]
     inner: v::gpu::GpuVideo,
 }
 
-/// `SDL_InitSubSystem(SDL_INIT_VIDEO)` without the frontend's window/event setup.
 #[cfg(feature = "gpu")]
 fn gpu_init_video() -> Result<(), String> {
-    // SAFETY: SDL subsystem initialization has no preconditions; the process tears it down at exit.
-    if unsafe { sdl3_sys::init::SDL_InitSubSystem(sdl3_sys::init::SDL_INIT_VIDEO) } {
-        Ok(())
-    } else {
-        // SAFETY: SDL_GetError returns a NUL-terminated static string.
-        Err(
-            unsafe { std::ffi::CStr::from_ptr(sdl3_sys::error::SDL_GetError()) }
-                .to_string_lossy()
-                .into_owned(),
-        )
+    use sdl3_sys::{error::SDL_GetError, init::*};
+
+    // SAFETY: the C++ test calls this once on its video thread before constructing any renderer.
+    let ready = unsafe { SDL_WasInit(SDL_INIT_VIDEO).0 != 0 || SDL_InitSubSystem(SDL_INIT_VIDEO) };
+    if ready {
+        return Ok(());
     }
+    // SAFETY: SDL returns a NUL-terminated thread-local error string.
+    Err(unsafe { std::ffi::CStr::from_ptr(SDL_GetError()) }
+        .to_string_lossy()
+        .into_owned())
 }
 
 #[cfg(not(feature = "gpu"))]
 fn gpu_init_video() -> Result<(), String> {
-    Err("GPU video requires a build with F3RT_SDL=ON and F3RT_GPU=ON".to_owned())
+    Err(gpu_unavailable())
 }
 
-#[allow(clippy::too_many_arguments)]
-unsafe fn new_gpu_video(
-    window: usize,
-    opts: ffi::GameVideoOptions,
-    geometry: ffi::GpuGeometry,
-    playfield_assets: &[u8],
-    sprite_assets: &[u8],
-    linear: bool,
-    vsync: bool,
-    interpolation: ffi::VideoInterpolation,
-    fields: ffi::InterpolationFields,
-    rotation: u32,
-) -> Result<Box<GpuVideo>, String> {
+#[cfg(not(feature = "gpu"))]
+fn gpu_unavailable() -> String {
+    "GPU video requires a build with F3RT_SDL=ON and F3RT_GPU=ON".to_owned()
+}
+
+#[cfg(feature = "gpu")]
+fn new_gpu_reference(
+    border: u32,
+    visible_y: u32,
+    visible_height: u32,
+    playfield_tiles: &[u8],
+    sprite_tiles: &[u8],
+) -> Result<Box<GpuReference>, String> {
+    gpu_init_video()?;
     let config = v::gpu::GpuVideoConfig {
-        options: options(&opts),
-        geometry: gpu_geometry(&geometry),
-        linear,
-        vsync,
-        interpolation: video_interpolation(interpolation),
-        fields: interpolation_fields(fields),
-        rotation,
+        options: RVOptions { scale: 1, border },
+        geometry: v::config::Geometry {
+            visible_y,
+            visible_height,
+        },
+        linear: false,
+        vsync: false,
+        interpolation: v::gpu::VideoInterpolation::Off,
+        fields: v::gpu::InterpolationFields::None,
+        rotation: 0,
     };
-    // SAFETY: the C++ GPU constructor supplies the SDL window and owns its lifetime.
-    let inner = unsafe { v::gpu::GpuVideo::new(window, config, playfield_assets, sprite_assets) }?;
-    Ok(Box::new(GpuVideo { inner }))
+    // SAFETY: video is initialized above; a zero window requests an offscreen renderer.
+    let inner = unsafe { v::gpu::GpuVideo::new(0, config, playfield_tiles, sprite_tiles, None) }?;
+    Ok(Box::new(GpuReference { inner }))
 }
 
-impl GpuVideo {
-    fn driver(&self) -> String {
-        self.inner.driver_name()
-    }
+#[cfg(not(feature = "gpu"))]
+fn new_gpu_reference(
+    _border: u32,
+    _visible_y: u32,
+    _visible_height: u32,
+    _playfield_tiles: &[u8],
+    _sprite_tiles: &[u8],
+) -> Result<Box<GpuReference>, String> {
+    Err(gpu_unavailable())
+}
 
-    fn set_scale(&mut self, scale: u32) -> Result<(), String> {
-        self.inner.set_scale(scale)
-    }
-
-    fn set_scale_mode(&mut self, mode: ffi::VideoScaleMode) {
-        self.inner.set_scale_mode(match mode.repr {
-            1 => v::config::VideoScaleMode::Auto,
-            2 => v::config::VideoScaleMode::AutoInteger,
-            _ => v::config::VideoScaleMode::Fixed,
-        });
-    }
-
-    fn presented_frames(&self) -> u64 {
-        self.inner.presented_frames()
-    }
-
-    fn device(&self) -> usize {
-        self.inner.device()
-    }
-
-    fn set_linear(&mut self, linear: bool) {
-        self.inner.set_linear(linear);
-    }
-
-    fn set_interpolation(
-        &mut self,
-        mode: ffi::VideoInterpolation,
-        fields: ffi::InterpolationFields,
-    ) -> Result<(), String> {
+impl GpuReference {
+    #[cfg(feature = "gpu")]
+    fn render(&mut self, scene: &SceneSnapshot, output: &mut [u32]) -> Result<(), String> {
         self.inner
-            .set_interpolation(video_interpolation(mode), interpolation_fields(fields))
+            .render(&scene.inner, output, &v::gpu::RenderRequest::default())
     }
 
-    unsafe fn set_overlay(&mut self, callback: usize, userdata: usize) {
-        // SAFETY: the C++ façade passes a typed callback and keeps its userdata live.
-        unsafe { self.inner.set_overlay(callback, userdata) };
-    }
-
-    fn set_postprocess(
-        &mut self,
-        preset: ffi::Postprocess,
-        user_shader: &str,
-    ) -> Result<(), String> {
-        self.inner
-            .set_postprocess(rust_postprocess(preset), user_shader)
-    }
-
-    fn postprocess(&self) -> ffi::Postprocess {
-        abi_postprocess(self.inner.postprocess())
-    }
-
-    fn render(
-        &mut self,
-        scene: &SceneSnapshot,
-        output: &mut [u32],
-        request: &ffi::GpuRenderRequest,
-    ) -> Result<(), String> {
-        let request = v::gpu::RenderRequest {
-            sprites: sprite_list(request.sprites),
-            layer_mask: request.layer_mask,
-            alpha: request.has_alpha.then_some(request.alpha),
-            postprocess: request.postprocess,
-        };
-        self.inner.render(&scene.inner, output, &request)
-    }
-
-    unsafe fn present(
-        &mut self,
-        scene: &SceneSnapshot,
-        request: &ffi::GpuPresentRequest,
-    ) -> Result<bool, String> {
-        use v::gpu::PresentTiming;
-        let timing = match request.timing.repr {
-            1 => PresentTiming::Fixed(request.alpha),
-            2 => PresentTiming::Live {
-                elapsed_ns: request.elapsed_ns,
-                period_ns: request.period_ns,
-            },
-            _ => PresentTiming::Canonical,
-        };
-        let left_pane = if request.left_pane_handle == 0 {
-            v::gpu::GpuSurface::default()
-        } else {
-            v::gpu::GpuSurface {
-                texture: request.left_pane_handle,
-                width: request.left_pane_width,
-                height: request.left_pane_height,
-            }
-        };
-        let capture_path =
-            (!request.capture_path.is_empty()).then_some(request.capture_path.as_str());
-        let request = v::gpu::PresentRequest {
-            wait: request.wait,
-            timing,
-            left_pane,
-            capture_path,
-        };
-        // SAFETY: the C++ caller keeps the optional same-device texture alive across the call.
-        unsafe { self.inner.present(&scene.inner, &request) }
-    }
-
-    fn capture_surface(
-        &mut self,
-        scene: &SceneSnapshot,
-        destination: &mut GpuTexture,
-    ) -> Result<(), String> {
-        self.inner
-            .capture_surface(&scene.inner, &mut destination.inner)
-    }
-
-    fn capture_motion(&mut self, scene: &SceneSnapshot, frame: u64) -> Result<(), String> {
-        self.inner.capture_motion(&scene.inner, frame)
-    }
-
-    fn reset_motion(&mut self) {
-        self.inner.reset_motion();
-    }
-
-    fn last_motion(&self) -> ffi::MotionInterpolationStats {
-        out_motion_stats(self.inner.last_motion())
-    }
-
-    fn pace_motion(&mut self) -> bool {
-        self.inner.pace_motion()
-    }
-
-    fn last_presented(&self) -> bool {
-        self.inner.last_presented()
-    }
-
-    fn display_hz(&self) -> f64 {
-        self.inner.display_hz()
-    }
-
-    fn display_callback_hz(&self) -> f64 {
-        self.inner.display_callback_hz()
-    }
-
-    fn requested_display_hz(&self) -> f64 {
-        self.inner.requested_display_hz()
-    }
-
-    fn save_surface(&mut self, path: &str) -> Result<(), String> {
-        self.inner.save_surface(path)
-    }
-}
-
-pub struct GpuTexture {
-    inner: v::gpu::GpuTexture,
-}
-
-fn new_gpu_texture() -> Box<GpuTexture> {
-    Box::new(GpuTexture {
-        inner: v::gpu::GpuTexture::empty(),
-    })
-}
-
-impl GpuTexture {
-    fn texture_handle(&self) -> usize {
-        self.inner.texture_handle()
-    }
-
-    fn texture_width(&self) -> u32 {
-        self.inner.width()
-    }
-
-    fn texture_height(&self) -> u32 {
-        self.inner.height()
+    #[cfg(not(feature = "gpu"))]
+    fn render(&mut self, _scene: &SceneSnapshot, _output: &mut [u32]) -> Result<(), String> {
+        gpu_init_video()
     }
 }

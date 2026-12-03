@@ -1,29 +1,22 @@
 //! `tools/commands/motion.cpp`: strict-native seeded temporal GPU motion proof.
 
-use std::ffi::{CStr, CString};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::capture_io::write_png_argb_sized;
+use crate::sdl::{SdlSession, WindowSize};
 use crate::seeded_inputs::{ScheduleConfig, SeededScheduleInputSource};
+use crate::settings::sdl::scancode;
 use f3rt_machine::Machine;
 use f3rt_machine::crc32::crc32_update;
 use f3rt_machine::machine::{FRAME_PIXELS, PIXEL_CLOCK};
 use f3rt_video::config::{GameVideoOptions, Geometry, VideoScaleMode};
 use f3rt_video::game::{SceneRow, SceneSnapshot};
 use f3rt_video::gpu::{
-    GpuSurface, GpuTexture, GpuVideo, GpuVideoConfig, InterpolationFields,
-    MotionInterpolationStats, PresentRequest, PresentTiming, RenderRequest, VideoInterpolation,
+    GpuTexture, GpuVideo, GpuVideoConfig, InterpolationFields, MotionInterpolationStats,
+    PresentRequest, PresentTiming, RenderRequest, VideoInterpolation,
 };
-use sdl3_sys::error::SDL_GetError;
-use sdl3_sys::events::{
-    SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED, SDL_EVENT_KEY_DOWN, SDL_EVENT_QUIT,
-    SDL_EVENT_WINDOW_DISPLAY_CHANGED, SDL_Event, SDL_PollEvent,
-};
-use sdl3_sys::init::{SDL_INIT_VIDEO, SDL_Init, SDL_Quit};
-use sdl3_sys::scancode::SDL_SCANCODE_ESCAPE;
-use sdl3_sys::video::{SDL_CreateWindow, SDL_DestroyWindow, SDL_Window, SDL_WindowFlags};
 
 macro_rules! require {
     ($cond:expr, $($arg:tt)*) => {
@@ -346,56 +339,6 @@ fn text_sampling(
     Ok(())
 }
 
-fn sdl_error() -> String {
-    // SAFETY: SDL_GetError returns a NUL-terminated static string.
-    unsafe { CStr::from_ptr(SDL_GetError()) }
-        .to_string_lossy()
-        .into_owned()
-}
-
-struct SdlLifetime;
-
-impl SdlLifetime {
-    fn new() -> Result<Self, String> {
-        // SAFETY: both calls are the documented SDL lifecycle entry points on the main thread.
-        let ok = unsafe { SDL_Init(SDL_INIT_VIDEO) };
-        require!(ok, "{}", sdl_error());
-        Ok(Self)
-    }
-}
-
-impl Drop for SdlLifetime {
-    fn drop(&mut self) {
-        // SAFETY: balances `SDL_Init` from `new`.
-        unsafe { SDL_Quit() };
-    }
-}
-
-struct ScopedWindow(*mut SDL_Window);
-
-impl ScopedWindow {
-    fn new(title: &str, width: i32, height: i32) -> Result<Self, String> {
-        let title = CString::new(title).map_err(|_| "Window title contains NUL".to_owned())?;
-        // SAFETY: the title is NUL-terminated and flags 0 is a plain resizable-less window.
-        let value = unsafe { SDL_CreateWindow(title.as_ptr(), width, height, SDL_WindowFlags(0)) };
-        require!(!value.is_null(), "{}", sdl_error());
-        Ok(Self(value))
-    }
-
-    fn handle(&self) -> *mut SDL_Window {
-        self.0
-    }
-}
-
-impl Drop for ScopedWindow {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: created by `SDL_CreateWindow` in `new` and not destroyed elsewhere.
-            unsafe { SDL_DestroyWindow(self.0) };
-        }
-    }
-}
-
 fn scene_snapshot(m: &Machine) -> Result<&SceneSnapshot, String> {
     m.game_video
         .as_ref()
@@ -442,7 +385,7 @@ fn gpu_config(
     }
 }
 
-fn comparison(o: &Options, host: &dyn MotionHost) -> Result<(), String> {
+fn comparison(o: &Options, host: &dyn MotionHost, sdl: &SdlSession) -> Result<(), String> {
     let mut m = host.create_strict_machine(&o.rom_dir, &o.set, true)?;
     let mut schedule = SeededScheduleInputSource::new(
         o.seed,
@@ -464,20 +407,16 @@ fn comparison(o: &Options, host: &dyn MotionHost) -> Result<(), String> {
     let before = state(&mut m)?;
     let pixels = m.native_pixels().to_vec();
     let geometry = Geometry::from_video(&m.roms.video);
-    let window = ScopedWindow::new(
+    let window = sdl.window(
         "GPU temporal motion proof (LEFT: native / RIGHT: motion)",
-        o.video.width(&geometry) as i32 * 2,
-        o.video.height(&geometry) as i32,
+        WindowSize::new(o.video.width(&geometry) * 2, o.video.height(&geometry)),
+        false,
+        false,
     )?;
-    // SAFETY: SDL video is initialized and the window outlives the renderer.
-    let mut gpu = unsafe {
-        GpuVideo::new(
-            window.handle() as usize,
-            gpu_config(o.video, geometry, true, o.interp),
-            m.graphics_assets.playfield_tiles(),
-            m.graphics_assets.sprite_tiles(),
-        )
-    }?;
+    let mut gpu = window.gpu(
+        gpu_config(o.video, geometry, true, o.interp),
+        &m.graphics_assets,
+    )?;
     gpu.set_scale_mode(VideoScaleMode::Auto);
     let mut left_pane = GpuTexture::empty();
     let mut left_stale;
@@ -584,21 +523,15 @@ fn comparison(o: &Options, host: &dyn MotionHost) -> Result<(), String> {
         o.demo_seconds
     );
     while !quit && begin.elapsed() < Duration::from_secs(u64::from(o.demo_seconds)) {
-        let mut event = SDL_Event { r#type: 0 };
-        // SAFETY: `event` is a live writable SDL_Event; SDL_PollEvent fills it.
-        while unsafe { SDL_PollEvent(&mut event) } {
-            // SAFETY: every SDL event starts with its Uint32 type.
-            let event_type = unsafe { event.r#type };
-            if event_type == SDL_EVENT_QUIT.0
-                || (event_type == SDL_EVENT_KEY_DOWN.0
-                    // SAFETY: key events carry a valid SDL_KeyboardEvent.
-                    && unsafe { event.key.scancode } == SDL_SCANCODE_ESCAPE)
+        while let Some(event) = sdl.poll() {
+            if event.quit()
+                || event
+                    .key_down()
+                    .is_some_and(|key| key.scancode == scancode::ESCAPE)
             {
                 quit = true;
             }
-            if event_type == SDL_EVENT_WINDOW_DISPLAY_CHANGED.0
-                || event_type == SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED.0
-            {
+            if event.display_changed() {
                 let hz = gpu.display_hz();
                 present_period = if hz > 0.0 {
                     Duration::from_nanos((1e9 / hz) as u64)
@@ -633,22 +566,17 @@ fn comparison(o: &Options, host: &dyn MotionHost) -> Result<(), String> {
         let request = PresentRequest {
             wait: true,
             timing: PresentTiming::Live {
-                elapsed_ns: (Instant::now() - frame_start).as_nanos() as i64,
-                period_ns: period.as_nanos() as i64,
+                frame_start,
+                period,
             },
-            left_pane: GpuSurface {
-                texture: left_pane.texture_handle(),
-                width: left_pane.width(),
-                height: left_pane.height(),
-            },
+            left_pane: Some(&left_pane),
             capture_path: capture.then(|| {
                 capture_file
                     .as_deref()
                     .expect("capture path exists while capture is pending")
             }),
         };
-        // SAFETY: the left pane belongs to this renderer and stays alive through presentation.
-        unsafe { gpu.present(&scene, &request)? };
+        gpu.present(&scene, &request, None)?;
         let stats = *gpu.last_motion();
         if gpu.last_presented() {
             if capture {
@@ -773,9 +701,9 @@ fn json_escape(s: &str) -> String {
     out
 }
 
-fn run(o: &Options, host: &dyn MotionHost) -> Result<(), String> {
+fn run(o: &Options, host: &dyn MotionHost, sdl: &SdlSession) -> Result<(), String> {
     if o.demo {
-        return comparison(o, host);
+        return comparison(o, host, sdl);
     }
     let mut ref_pixel_crcs = Vec::with_capacity(o.frames as usize);
     let mut ref_states: Vec<Vec<u8>> = Vec::new();
@@ -806,15 +734,10 @@ fn run(o: &Options, host: &dyn MotionHost) -> Result<(), String> {
     }
     let video = m.roms.video;
     let geometry = Geometry::from_video(&video);
-    // SAFETY: SDL video is initialized above; window 0 renders offscreen only.
-    let mut gpu = unsafe {
-        GpuVideo::new(
-            0,
-            gpu_config(o.video, geometry, false, o.interp),
-            m.graphics_assets.playfield_tiles(),
-            m.graphics_assets.sprite_tiles(),
-        )
-    }?;
+    let mut gpu = sdl.offscreen_gpu(
+        gpu_config(o.video, geometry, false, o.interp),
+        &m.graphics_assets,
+    )?;
     if !o.dump_dir.as_os_str().is_empty() {
         fs::create_dir_all(&o.dump_dir)
             .map_err(|e| format!("Cannot create dump directory: {e}"))?;
@@ -1213,8 +1136,8 @@ pub fn cmd_motion(args: &[String], host: &dyn MotionHost) -> i32 {
                 Ok(())
             }
             Parsed::Run(o) => {
-                let _sdl = SdlLifetime::new()?;
-                run(&o, host)
+                let sdl = SdlSession::new(false, false)?;
+                run(&o, host, &sdl)
             }
         }
     })();

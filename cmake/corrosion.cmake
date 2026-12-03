@@ -29,13 +29,6 @@ if(F3RT_SDL)
     endif()
 endif()
 
-# The generated bridge header includes the host adaptor declarations, which pull in the
-# renderer headers they wrap.
-target_include_directories(f3rt_video_cxx PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/include"
-    "${CMAKE_CURRENT_SOURCE_DIR}/runtime"
-    "${CMAKE_CURRENT_BINARY_DIR}"
-)
 target_include_directories(f3rt_sprites_cxx PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime"

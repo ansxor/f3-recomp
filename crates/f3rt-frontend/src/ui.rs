@@ -1,28 +1,17 @@
 //! Rust port of `runtime/frontend/ui.{hpp,cpp}`: pause menu, video/shader/audio settings, save
 //! states, input remapping, and the in-session chat overlay.
 //!
-//! Self-contained: the view model ([`UiSettings`], [`UiState`]), actions, and bindings are plain
-//! Rust types so this module does not depend on `settings.rs`. Netplay is intentionally disabled
-//! during the Rust migration and only advertised as such.
-//!
-//! No `unsafe` here: SDL and Dear ImGui FFI live in [`crate::imgui_sdl3`].
+//! This module owns view state; SDL events and ImGui renderer calls cross typed boundaries.
 
-#![cfg(has_imgui_sdl3_backend)]
-// Host-owned SDL handles are passed in C-ABI style; validating them is the caller's job.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
-#[cfg(not(feature = "gpu"))]
-use std::ffi::c_void;
 use std::time::Instant;
 
-use dear_imgui_rs::{Condition, Context, InputTextFlags, NumericFormat, StyleVar, Ui, WindowFlags};
-use sdl3_sys::everything::{
-    SDL_Event, SDL_GPUCommandBuffer, SDL_GPUDevice, SDL_GPUTexture, SDL_Renderer,
-    SDL_SCANCODE_ESCAPE, SDL_SCANCODE_F1, SDL_SCANCODE_F12, SDL_SCANCODE_RETURN,
-    SDL_SCANCODE_UNKNOWN, SDL_Scancode, SDL_Window,
-};
+use dear_imgui_rs::{Condition, InputTextFlags, NumericFormat, StyleVar, Ui, WindowFlags};
+#[cfg(feature = "gpu")]
+use f3rt_video::gpu::OverlayTarget;
 
-use crate::imgui_sdl3::{self, ImGuiSdl3Backend};
+use crate::imgui_sdl3::{self, ImGuiSdl3Backend, Target};
+use crate::sdl::{self, Event};
+use crate::settings::{FrontendSettings, InputBinding, InputEvent, sdl::scancode};
 
 /// Matches `f3rt::LOCAL_PLAYER_COUNT`.
 pub const PLAYER_COUNT: usize = 4;
@@ -68,136 +57,7 @@ impl UiAction {
     }
 }
 
-/// Keyboard/gamepad binding for one local control (mirrors `f3rt::InputBinding`).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct UiBindingInfo {
-    pub key: SDL_Scancode,
-    pub button: i32,
-    pub axis: i32,
-    pub direction: i32,
-}
-
-impl std::fmt::Debug for UiBindingInfo {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("UiBindingInfo")
-            .field("key", &self.key.0)
-            .field("button", &self.button)
-            .field("axis", &self.axis)
-            .field("direction", &self.direction)
-            .finish()
-    }
-}
-
-impl Default for UiBindingInfo {
-    fn default() -> Self {
-        Self {
-            key: SDL_SCANCODE_UNKNOWN,
-            button: -1,
-            axis: -1,
-            direction: 1,
-        }
-    }
-}
-
-/// One player profile (mirrors `f3rt::InputProfile`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct UiProfile {
-    pub device_slot: i32,
-    pub controls: [UiBindingInfo; CONTROL_COUNT],
-}
-
-impl Default for UiProfile {
-    fn default() -> Self {
-        Self {
-            device_slot: 0,
-            controls: [UiBindingInfo::default(); CONTROL_COUNT],
-        }
-    }
-}
-
-/// Self-contained settings model consumed by the menu.
-///
-/// Wave 2 wires this to `settings.rs`; defaults mirror `FrontendSettings::FrontendSettings()`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct UiSettings {
-    pub video_scale: String,
-    pub border: u32,
-    pub filter: String,
-    pub interpolation: String,
-    pub interpolation_fields: String,
-    pub postprocess: String,
-    pub user_shader: String,
-    pub volume: f32,
-    pub fast_boot: bool,
-    pub boot_cache: bool,
-    pub motion_interp: bool,
-    pub profiles: [UiProfile; PLAYER_COUNT],
-    pub netplay_server: String,
-    pub netplay_name: String,
-    pub netplay_delay: u8,
-}
-
-impl Default for UiSettings {
-    fn default() -> Self {
-        let mut profiles = [UiProfile::default(); PLAYER_COUNT];
-        let player_one = [
-            SDL_Scancode::UP,
-            SDL_Scancode::DOWN,
-            SDL_Scancode::LEFT,
-            SDL_Scancode::RIGHT,
-            SDL_Scancode::Z,
-            SDL_Scancode::X,
-            SDL_Scancode::C,
-            SDL_Scancode::_1,
-            SDL_Scancode::_5,
-            SDL_Scancode::F3,
-            SDL_Scancode::F2,
-            SDL_Scancode::A,
-            SDL_Scancode::S,
-            SDL_Scancode::D,
-        ];
-        for (control, key) in player_one.into_iter().enumerate() {
-            profiles[0].controls[control].key = key;
-        }
-        let starts = [
-            SDL_Scancode::_1,
-            SDL_Scancode::_2,
-            SDL_Scancode::_3,
-            SDL_Scancode::_4,
-        ];
-        let coins = [
-            SDL_Scancode::_5,
-            SDL_Scancode::_6,
-            SDL_Scancode::_7,
-            SDL_Scancode::_8,
-        ];
-        for (player, profile) in profiles.iter_mut().enumerate() {
-            profile.device_slot = player as i32;
-            profile.controls[7].key = starts[player];
-            profile.controls[8].key = coins[player];
-        }
-        Self {
-            video_scale: "1".to_owned(),
-            border: 0,
-            filter: "nearest".to_owned(),
-            interpolation: "off".to_owned(),
-            interpolation_fields: "geometry".to_owned(),
-            postprocess: "off".to_owned(),
-            user_shader: String::new(),
-            volume: 1.0,
-            fast_boot: true,
-            boot_cache: false,
-            motion_interp: false,
-            profiles,
-            netplay_server: "127.0.0.1:7845".to_owned(),
-            netplay_name: "Player".to_owned(),
-            netplay_delay: 2,
-        }
-    }
-}
-
-/// View-only state the host feeds into the overlay each frame (mirrors `FrontendUiState` minus the
-/// netplay transport fields).
+/// View-only state the host feeds into the overlay each frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiState {
     pub status: String,
@@ -241,11 +101,9 @@ struct Capture {
 
 /// The Dear ImGui overlay, mirroring `f3rt::FrontendUi`.
 pub struct FrontendUi {
-    window: *mut SDL_Window,
-    renderer: *mut SDL_Renderer,
-    gpu: *mut SDL_GPUDevice,
-    settings: UiSettings,
-    context: Option<Context>,
+    target: Option<Target>,
+    show_gpu_tabs: bool,
+    settings: FrontendSettings,
     backend: Option<ImGuiSdl3Backend>,
     opened: bool,
     draw_ready: bool,
@@ -264,19 +122,11 @@ pub struct FrontendUi {
 }
 
 impl FrontendUi {
-    /// Exactly one renderer/device; the Dear ImGui context is created lazily on first use.
-    pub fn new(
-        window: *mut SDL_Window,
-        renderer: *mut SDL_Renderer,
-        gpu: *mut SDL_GPUDevice,
-        settings: UiSettings,
-    ) -> Self {
+    pub(crate) fn new(target: Target, settings: FrontendSettings) -> Self {
         Self {
-            window,
-            renderer,
-            gpu,
+            show_gpu_tabs: target.is_gpu(),
+            target: Some(target),
             settings,
-            context: None,
             backend: None,
             opened: false,
             draw_ready: false,
@@ -295,11 +145,11 @@ impl FrontendUi {
         }
     }
 
-    pub fn settings(&self) -> &UiSettings {
+    pub fn settings(&self) -> &FrontendSettings {
         &self.settings
     }
 
-    pub fn settings_mut(&mut self) -> &mut UiSettings {
+    pub fn settings_mut(&mut self) -> &mut FrontendSettings {
         &mut self.settings
     }
 
@@ -308,16 +158,17 @@ impl FrontendUi {
     }
 
     /// Opens or closes the menu. Either visibility transition releases held input.
-    pub fn set_open(&mut self, opened: bool) {
+    pub fn set_open(&mut self, opened: bool) -> Result<(), String> {
         if self.opened == opened {
-            return;
+            return Ok(());
         }
         if opened {
-            self.initialize();
+            self.initialize()?;
         }
         self.opened = opened;
         self.draw_ready = false;
         self.capture = None;
+        Ok(())
     }
 
     /// True while the menu is open.
@@ -327,32 +178,25 @@ impl FrontendUi {
 
     /// True while the backend is initialized.
     pub fn initialized(&self) -> bool {
-        self.context.is_some()
+        self.backend.is_some()
     }
 
     /// Feeds one SDL event. Returns true when the UI consumed it.
     ///
     /// F1 toggles the menu, F12 requests a screenshot, Escape closes the menu (unless a control
     /// capture is in progress), and every event is forwarded to the Dear ImGui platform backend.
-    pub fn process_event(&mut self, event: &SDL_Event) -> bool {
+    pub(crate) fn process_event(&mut self, event: &Event) -> Result<bool, String> {
         if self.chat_open {
             if let Some(backend) = &self.backend {
                 backend.process_event(event);
             }
-            if let Some(key) = imgui_sdl3::key_down(event)
-                && !key.repeat
+            if event
+                .key_down()
+                .is_some_and(|key| !key.repeat && key.scancode == scancode::ESCAPE)
             {
-                if key.scancode == SDL_SCANCODE_ESCAPE {
-                    self.chat_open = false;
-                    self.chat_input.clear();
-                    self.touch_chat_activity();
-                    return true;
-                }
-                if key.scancode == SDL_SCANCODE_RETURN {
-                    return true;
-                }
+                self.close_chat();
             }
-            return true;
+            return Ok(true);
         }
 
         if let Some(backend) = &self.backend {
@@ -360,12 +204,12 @@ impl FrontendUi {
         }
 
         if let Some(capture) = self.capture {
-            if let Some(key) = imgui_sdl3::key_down(event)
+            if let Some(key) = event.key_down()
                 && !key.repeat
             {
-                if key.scancode == SDL_SCANCODE_ESCAPE {
+                if key.scancode == scancode::ESCAPE {
                     self.capture = None;
-                } else {
+                } else if !capture.gamepad && !reserved_key(key.scancode, key.alt) {
                     let binding =
                         &mut self.settings.profiles[capture.profile].controls[capture.control];
                     binding.key = key.scancode;
@@ -376,43 +220,53 @@ impl FrontendUi {
                     self.actions
                         .push(UiAction::new(UiActionKind::ApplySettings));
                 }
-                return true;
+                return Ok(true);
             }
+            let gamepad_binding = match event.input() {
+                Some(InputEvent::GamepadButton {
+                    button, down: true, ..
+                }) => Some((button, -1, 1)),
+                Some(InputEvent::GamepadAxis { axis, value, .. })
+                    if value.unsigned_abs() > 16000 =>
+                {
+                    Some((-1, axis, i32::from(value.signum())))
+                }
+                _ => None,
+            };
             if capture.gamepad
-                && let Some((button, axis, direction)) = imgui_sdl3::gamepad_capture_event(event)
+                && let Some((button, axis, direction)) = gamepad_binding
             {
                 let binding =
                     &mut self.settings.profiles[capture.profile].controls[capture.control];
-                binding.key = SDL_SCANCODE_UNKNOWN;
+                binding.key = scancode::UNKNOWN;
                 binding.button = button;
                 binding.axis = axis;
                 binding.direction = direction;
                 self.capture = None;
                 self.actions
                     .push(UiAction::new(UiActionKind::ApplySettings));
-                return true;
+                return Ok(true);
             }
         }
 
-        if let Some(key) = imgui_sdl3::key_down(event)
+        if let Some(key) = event.key_down()
             && !key.repeat
         {
-            if key.scancode == SDL_SCANCODE_F1 {
-                self.set_open(!self.opened);
-                return true;
+            if key.scancode == scancode::F1 {
+                self.set_open(!self.opened)?;
+                return Ok(true);
             }
-            if key.scancode == SDL_SCANCODE_F12 {
+            if key.scancode == scancode::F12 {
                 self.actions.push(UiAction::new(UiActionKind::Screenshot));
-                return true;
+                return Ok(true);
             }
-            if key.scancode == SDL_SCANCODE_ESCAPE && self.opened && self.capture.is_none() {
-                self.opened = false;
-                self.draw_ready = false;
-                return true;
+            if key.scancode == scancode::ESCAPE && self.opened && self.capture.is_none() {
+                self.set_open(false)?;
+                return Ok(true);
             }
         }
 
-        self.opened && imgui_sdl3::is_ui_input_event(event)
+        Ok(self.opened && event.is_ui_input())
     }
 
     /// Drains pending host actions.
@@ -421,25 +275,27 @@ impl FrontendUi {
     }
 
     /// Builds one Dear ImGui frame. Call it even when baked presentation is paused.
-    pub fn draw(&mut self, state: &UiState) {
+    pub fn draw(&mut self, state: &UiState) -> Result<(), String> {
         self.draw_ready = false;
         self.current_frame = self.current_frame.wrapping_add(1);
         let elapsed = self.chat_elapsed();
         let chat_vis = self.chat_open
             || (!self.chat_history.is_empty() && elapsed < CHAT_HOLD_SECONDS + CHAT_FADE_SECONDS);
         if !(self.opened || state.netplay_active || chat_vis) {
-            return;
+            if let Some(backend) = self.backend.as_mut() {
+                backend.discard_frame();
+            }
+            return Ok(());
         }
-        self.initialize();
+        self.initialize()?;
 
-        let show_gpu_tabs = cfg!(feature = "gpu") && !self.gpu.is_null();
+        let show_gpu_tabs = self.show_gpu_tabs;
         let menu_open = self.opened;
         let mut menu_visible = menu_open;
         let mut changed = false;
 
         {
             let Self {
-                context,
                 backend,
                 settings,
                 actions,
@@ -453,9 +309,8 @@ impl FrontendUi {
                 outgoing_chat,
                 ..
             } = self;
-            let context = context.as_mut().expect("initialize() creates the context");
             let backend = backend.as_mut().expect("initialize() creates the backend");
-            let ui: &Ui = backend.begin_frame(context);
+            let ui: &Ui = backend.begin_frame();
 
             if menu_open {
                 ui.window("F3 runtime - F1 menu")
@@ -617,49 +472,37 @@ impl FrontendUi {
                 .push(UiAction::new(UiActionKind::ApplySettings));
         }
         self.draw_ready = self.opened || state.netplay_active || chat_vis;
+        Ok(())
     }
 
     /// Renders the built frame through the SDL_Renderer3 backend.
-    pub fn render_cpu(&mut self) {
-        if !self.draw_ready {
-            return;
-        }
-        if let (Some(context), Some(backend)) = (self.context.as_mut(), self.backend.as_mut()) {
-            backend.render_cpu(context);
+    pub(crate) fn render_cpu(&mut self) {
+        if self.draw_ready
+            && let Some(backend) = self.backend.as_mut()
+        {
+            backend.render_cpu();
+            self.draw_ready = false;
         }
     }
 
     /// Draws the built frame on top of `target`, after the game blit and before submission.
-    pub fn render_gpu(
-        &mut self,
-        command: *mut SDL_GPUCommandBuffer,
-        target: *mut SDL_GPUTexture,
-        width: u32,
-        height: u32,
-    ) {
-        if !self.draw_ready {
-            return;
+    #[cfg(feature = "gpu")]
+    pub(crate) fn render_gpu(&mut self, target: OverlayTarget<'_>) -> Result<(), String> {
+        if self.draw_ready
+            && let Some(backend) = self.backend.as_mut()
+        {
+            self.draw_ready = false;
+            backend.render_gpu(target)?;
         }
-        if let (Some(context), Some(backend)) = (self.context.as_mut(), self.backend.as_mut()) {
-            #[cfg(feature = "gpu")]
-            backend.render_gpu(context, command, target, width, height);
-            #[cfg(not(feature = "gpu"))]
-            backend.render_gpu(
-                context,
-                command.cast::<c_void>(),
-                target.cast::<c_void>(),
-                width,
-                height,
-            );
-        }
+        Ok(())
     }
 
-    pub fn open_chat(&mut self) {
-        self.initialize();
+    pub fn open_chat(&mut self) -> Result<(), String> {
+        self.initialize()?;
         self.chat_open = true;
         self.chat_focus_needed = true;
         self.touch_chat_activity();
-        self.draw_ready = true;
+        Ok(())
     }
 
     pub fn close_chat(&mut self) {
@@ -708,34 +551,11 @@ impl FrontendUi {
         self.capture.is_some()
     }
 
-    fn initialize(&mut self) {
-        if self.context.is_some() {
-            return;
+    fn initialize(&mut self) -> Result<(), String> {
+        if let Some(target) = self.target.take() {
+            self.backend = Some(ImGuiSdl3Backend::new(target)?);
         }
-        let mut context = Context::create();
-        let _ = context.set_ini_filename(None::<&str>);
-
-        let backend = if !self.renderer.is_null() {
-            ImGuiSdl3Backend::new_for_renderer(self.window, self.renderer)
-        } else if !self.gpu.is_null() {
-            #[cfg(feature = "gpu")]
-            {
-                ImGuiSdl3Backend::new_for_gpu(self.window, self.gpu, 1)
-            }
-            #[cfg(not(feature = "gpu"))]
-            {
-                None
-            }
-        } else {
-            None
-        };
-        let Some(backend) = backend else {
-            panic!("Dear ImGui renderer initialization failed");
-        };
-        ImGuiSdl3Backend::prepare_legacy_font_atlas(&mut context);
-
-        self.context = Some(context);
-        self.backend = Some(backend);
+        Ok(())
     }
 
     fn touch_chat_activity(&mut self) {
@@ -754,14 +574,8 @@ impl FrontendUi {
     }
 }
 
-impl Drop for FrontendUi {
-    fn drop(&mut self) {
-        if let Some(backend) = self.backend.as_mut() {
-            backend.shutdown();
-        }
-        self.backend = None;
-        self.context = None;
-    }
+fn reserved_key(key: i32, alt: bool) -> bool {
+    matches!(key, scancode::F1 | scancode::F11 | scancode::F12) || (key == scancode::RETURN && alt)
 }
 
 fn chat_name(state: &UiState, from_player: u8) -> &str {
@@ -796,7 +610,7 @@ fn combo(ui: &Ui, label: &str, value: &mut String, choices: &[&str]) -> bool {
     changed
 }
 
-fn draw_video_tab(ui: &Ui, settings: &mut UiSettings) -> bool {
+fn draw_video_tab(ui: &Ui, settings: &mut FrontendSettings) -> bool {
     let mut changed = false;
     changed |= combo(
         ui,
@@ -841,7 +655,7 @@ fn draw_video_tab(ui: &Ui, settings: &mut UiSettings) -> bool {
 
 fn draw_shaders_tab(
     ui: &Ui,
-    settings: &mut UiSettings,
+    settings: &mut FrontendSettings,
     state: &UiState,
     actions: &mut Vec<UiAction>,
 ) -> bool {
@@ -878,7 +692,7 @@ fn draw_shaders_tab(
 
 fn draw_save_states_tab(
     ui: &Ui,
-    settings: &mut UiSettings,
+    settings: &mut FrontendSettings,
     state: &UiState,
     actions: &mut Vec<UiAction>,
     save_slot: &mut u32,
@@ -917,7 +731,7 @@ fn draw_save_states_tab(
     changed
 }
 
-fn draw_input_tab(ui: &Ui, settings: &mut UiSettings, capture: &mut Option<Capture>) -> bool {
+fn draw_input_tab(ui: &Ui, settings: &mut FrontendSettings, capture: &mut Option<Capture>) -> bool {
     let mut changed = false;
     for player in 0..PLAYER_COUNT {
         let _player_id = ui.push_id(player as i32);
@@ -929,10 +743,10 @@ fn draw_input_tab(ui: &Ui, settings: &mut UiSettings, capture: &mut Option<Captu
         }
         for (control, binding) in settings.profiles[player].controls.iter_mut().enumerate() {
             let _control_id = ui.push_id(control as i32);
-            let key_name = if binding.key == SDL_SCANCODE_UNKNOWN {
+            let key_name = if binding.key == scancode::UNKNOWN {
                 "unbound".to_owned()
             } else {
-                imgui_sdl3::scancode_name(binding.key)
+                sdl::scancode_name(binding.key)
             };
             ui.text(format!(
                 "{}: {} | button {} axis {} ({:+})",
@@ -956,7 +770,7 @@ fn draw_input_tab(ui: &Ui, settings: &mut UiSettings, capture: &mut Option<Captu
             }
             ui.same_line();
             if ui.small_button("Clear") {
-                *binding = UiBindingInfo::default();
+                *binding = InputBinding::default();
                 changed = true;
             }
         }

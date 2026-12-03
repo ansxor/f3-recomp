@@ -76,7 +76,6 @@ set(F3RT_CORE_SOURCES
     runtime/renderer/fdp/video.cpp
     runtime/renderer/game/video.cpp
     runtime/renderer/game/oracle.cpp
-    runtime/renderer/game/bridge_video_host.cpp
     runtime/frontend/bridge_frontend_host.cpp
     runtime/renderer/decode.cpp
     runtime/renderer/graphics_assets.cpp
@@ -163,9 +162,6 @@ target_link_libraries(f3rt
     PUBLIC f3rt_abi f3rt_video_cxx f3rt_sprites_cxx f3rt_machine_cxx f3rt_frontend_cxx
     PRIVATE Threads::Threads ZLIB::ZLIB cpp_yyjson::cpp_yyjson
 )
-# f3rt_video_cxx calls the ProbeHost adaptor defined in f3rt (bridge_video_host.cpp); record the
-# mutual static-library dependency so single-pass linkers (GNU ld.bfd) rescan libf3rt.a after it.
-target_link_libraries(f3rt_video_cxx PRIVATE f3rt)
 if(WIN32)
     target_link_libraries(f3rt PRIVATE ws2_32)
 endif()

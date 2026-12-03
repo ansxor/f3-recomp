@@ -11,8 +11,8 @@ use super::pacing::DisplayPacer;
 use super::postprocess::{Postprocessor, SurfaceRotator};
 use super::scene_pass::{GpuTileAssets, ScenePass};
 use super::sdl_gpu::{
-    CaptureImage, GpuContext, GpuTexture, GpuTransfer, Overlay, PresentLayout, ReadbackBuffer,
-    TextureFormat, TextureRef, save_surface,
+    CaptureImage, GpuContext, GpuDevice, GpuTexture, GpuTransfer, Overlay, PresentLayout,
+    ReadbackBuffer, TextureFormat, save_surface,
 };
 use crate::config::{GameVideoOptions, Geometry, SpriteList, VideoScaleMode};
 use crate::game::scene_snapshot::SceneSnapshot;
@@ -35,7 +35,6 @@ pub struct GpuVideo {
     geometry: Geometry,
     scale_mode: VideoScaleMode,
     linear: bool,
-    overlay: Option<Overlay>,
     rendered: Option<RenderedSurface>,
     last_presented: bool,
     presented_frames: u64,
@@ -45,13 +44,15 @@ pub struct GpuVideo {
 
 impl GpuVideo {
     /// # Safety
-    /// SDL video must be initialized. A nonzero window must be a live SDL_Window on the
-    /// calling thread and outlive this renderer.
+    /// SDL video must be initialized on the calling thread. A nonzero window must stay live
+    /// until this renderer releases it. The device retains `video_owner` until the last GPU
+    /// resource drops; without an owner the caller must keep SDL initialized that long.
     pub unsafe fn new(
         window: usize,
         config: GpuVideoConfig,
         playfield_assets: &[u8],
         sprite_assets: &[u8],
+        video_owner: Option<std::rc::Rc<dyn std::any::Any>>,
     ) -> Result<Self, String> {
         let GpuVideoConfig {
             options,
@@ -64,7 +65,7 @@ impl GpuVideo {
         } = config;
         validate_gpu_video_config(options, rotation, playfield_assets, sprite_assets)?;
         // SAFETY: the caller supplies an initialized SDL video subsystem and live window or zero.
-        let ctx = unsafe { GpuContext::new(window, vsync)? };
+        let ctx = unsafe { GpuContext::new(window, vsync, video_owner)? };
         let assets = GpuTileAssets::new(&ctx, playfield_assets, sprite_assets)?;
         let scene_pass = ScenePass::new(
             &ctx,
@@ -92,7 +93,6 @@ impl GpuVideo {
             geometry,
             scale_mode: VideoScaleMode::Fixed,
             linear,
-            overlay: None,
             rendered: None,
             last_presented: false,
             presented_frames: 0,
@@ -153,8 +153,8 @@ impl GpuVideo {
         self.presented_frames
     }
 
-    pub fn device(&self) -> usize {
-        self.ctx.device_handle()
+    pub fn device(&self) -> GpuDevice {
+        self.ctx.device()
     }
 
     pub fn set_linear(&mut self, linear: bool) {
@@ -179,14 +179,6 @@ impl GpuVideo {
         self.preparation.config = next;
         self.preparation.log.reset();
         Ok(())
-    }
-
-    /// # Safety
-    /// A nonzero callback must be an OverlayFn address. It and its userdata must remain valid
-    /// until replaced or until this renderer is dropped.
-    pub unsafe fn set_overlay(&mut self, callback: usize, userdata: usize) {
-        // SAFETY: the host guarantees the ABI and keeps the callback and userdata live.
-        self.overlay = unsafe { Overlay::from_host(callback, userdata) };
     }
 
     /// See `Postprocessor::configure` for the user shader ABI. Errors retain the last valid
@@ -253,15 +245,17 @@ impl GpuVideo {
     }
 
     /// Presents `scene` to the window. Returns whether a swapchain texture was submitted.
-    ///
-    /// # Safety
-    /// Any nonempty left pane must be a live texture belonging to this renderer.
-    pub unsafe fn present(
+    pub fn present(
         &mut self,
         scene: &SceneSnapshot,
         request: &PresentRequest<'_>,
+        overlay: Option<&mut Overlay<'_>>,
     ) -> Result<bool, String> {
-        let entered_at = std::time::Instant::now();
+        let left_pane = request
+            .left_pane
+            .map(|texture| texture.on_device(&self.ctx))
+            .transpose()?
+            .flatten();
         self.last_presented = false;
         if !matches!(request.timing, PresentTiming::Canonical) {
             self.preparation.stats = MotionInterpolationStats::default();
@@ -270,7 +264,9 @@ impl GpuVideo {
         if cmd.acquire_for_present(&mut self.pacer, request)? == PresentAcquire::SkipFrame {
             return Ok(false);
         }
-        let alpha = request.sample_alpha(entered_at.elapsed());
+        let alpha = request
+            .timing
+            .sample_alpha(|frame_start| frame_start.elapsed());
         let encoded = self.preparation.encode(
             ScenePlan {
                 scene,
@@ -294,8 +290,6 @@ impl GpuVideo {
             self.postprocess
                 .apply(&mut cmd, composed, &self.ctx, self.options.scale, true)?;
         let oriented = self.rotator.apply(&mut cmd, post, &self.ctx)?;
-        // SAFETY: the host keeps the optional same-device texture alive through presentation.
-        let left_pane = unsafe { TextureRef::from_host(&request.left_pane, &self.ctx) };
         self.last_presented = cmd.present(
             oriented,
             left_pane,
@@ -306,7 +300,7 @@ impl GpuVideo {
                 linear: self.linear,
                 rotated: self.rotator.rotated(),
             },
-            self.overlay,
+            overlay,
             request.capture_path,
         )?;
         if self.last_presented {

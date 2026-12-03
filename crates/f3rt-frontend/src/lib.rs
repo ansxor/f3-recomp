@@ -12,7 +12,9 @@ pub mod settings;
 pub mod state;
 
 #[cfg(feature = "sdl")]
-pub mod imgui_sdl3;
+mod imgui_sdl3;
+#[cfg(feature = "sdl")]
+mod sdl;
 #[cfg(feature = "sdl")]
 pub mod ui;
 

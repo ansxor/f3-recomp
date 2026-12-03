@@ -91,7 +91,16 @@ pub fn load_slot(
     scale: u32,
     border: u32,
 ) -> Result<(), String> {
-    let expected = header(machine, scale, border)?;
+    load_slot_into(machine, path, scale, border, None)
+}
+
+pub(crate) fn load_slot_into(
+    machine: &mut Machine,
+    path: &Path,
+    scale: u32,
+    border: u32,
+    mut target: Option<&mut f3rt_video::game::SceneSnapshot>,
+) -> Result<(), String> {
     let file = match std::fs::read(path) {
         Ok(file) => file,
         Err(_) => {
@@ -107,6 +116,7 @@ pub fn load_slot(
             path.display()
         ));
     }
+    let expected = header(machine, scale, border)?;
     let received = &file[..HEADER_SIZE];
     if expected[..40] != received[..40] || expected[44..] != received[44..] {
         return Err("Save-state ROM/scale/border does not match this session".to_owned());
@@ -118,8 +128,8 @@ pub fn load_slot(
     }
     let mut previous = vec![0u8; machine.state_size()];
     machine.save_state(&mut previous)?;
-    if let Err(error) = machine.load_state(bytes) {
-        let _ = machine.load_state(&previous);
+    if let Err(error) = machine.load_state_into(bytes, target.as_deref_mut()) {
+        let _ = machine.load_state_into(&previous, target);
         return Err(error);
     }
     Ok(())

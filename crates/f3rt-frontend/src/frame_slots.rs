@@ -2,10 +2,9 @@
 //! thread and the presenter.
 //!
 //! One producer calls [`FrameSlots::begin`], fills the returned slot, publishes it with
-//! [`FrameSlots::publish`], and may restate the newest frame at a new scale. The consumer calls
+//! [`FrameWriter::publish`], and may restate the newest frame at a new scale. The consumer calls
 //! [`FrameSlots::take`] and reads the held slot through a [`FrameGuard`]. Slot and scene storage
-//! live behind their own mutexes so the presenter never blocks the renderer; the C++ raw pointers
-//! become slot/snapshot indices.
+//! use separate locks and the producer excludes both the published and last acquired slots.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
@@ -20,13 +19,10 @@ pub const SLOT_COUNT: usize = 3;
 #[derive(Clone, Debug)]
 pub struct FrameSnapshot {
     /// Index into the attached scene snapshots; `None` when the GPU path is off.
-    pub scene_snapshot: Option<usize>,
-    pub snapshot_index: usize,
+    scene_snapshot: Option<usize>,
+    snapshot_index: usize,
     /// Software path pixels when no scene snapshot is attached.
     pub pixels: Vec<u32>,
-    /// Opaque external RGBA buffer handle (`attach_buffers`), if any.
-    pub rgba: Option<usize>,
-    pub stride: usize,
     pub frame: u64,
     pub epoch: u64,
     pub scale: u32,
@@ -39,8 +35,6 @@ impl Default for FrameSnapshot {
             scene_snapshot: None,
             snapshot_index: 0,
             pixels: Vec::new(),
-            rgba: None,
-            stride: 0,
             frame: 0,
             epoch: 0,
             scale: 1,
@@ -53,7 +47,6 @@ impl Default for FrameSnapshot {
 struct Meta {
     latest: Option<usize>,
     held: Option<usize>,
-    writing: Option<usize>,
     published: u64,
     seen: u64,
     /// Mirror of each slot's `snapshot_index` so `begin` never locks another slot.
@@ -64,6 +57,7 @@ struct Meta {
 /// `FrameSlots`.
 pub struct FrameSlots {
     meta: Mutex<Meta>,
+    producer: Mutex<()>,
     cv: Condvar,
     slots: [Mutex<FrameSnapshot>; SLOT_COUNT],
     snapshots: [Mutex<Option<Box<SceneSnapshot>>>; SLOT_COUNT],
@@ -93,6 +87,7 @@ impl FrameSlots {
     pub fn new() -> FrameSlots {
         FrameSlots {
             meta: Mutex::new(Meta::default()),
+            producer: Mutex::new(()),
             cv: Condvar::new(),
             slots: std::array::from_fn(|_| Mutex::new(FrameSnapshot::default())),
             snapshots: std::array::from_fn(|_| Mutex::new(None)),
@@ -101,29 +96,18 @@ impl FrameSlots {
 
     /// `attach_snapshots`: the GPU path's three render targets.
     pub fn attach_snapshots(&self, snapshots: [Box<SceneSnapshot>; SLOT_COUNT]) {
-        let attached = true;
+        let _producer = self.producer.lock().expect("frame producer lock");
         for (storage, snapshot) in self.snapshots.iter().zip(snapshots) {
             *storage.lock().expect("snapshot lock") = Some(snapshot);
         }
-        self.meta.lock().expect("frame meta lock").attached = attached;
-    }
-
-    /// `attach_buffers`: external pixel buffers and stride for the software path.
-    pub fn attach_buffers(&self, buffers: &[usize], stride: usize) {
-        for (index, slot) in self.slots.iter().enumerate() {
-            let mut slot = slot.lock().expect("frame slot lock");
-            if let Some(buffer) = buffers.get(index) {
-                slot.rgba = Some(*buffer);
-            }
-            slot.stride = stride;
-        }
+        self.meta.lock().expect("frame meta lock").attached = true;
     }
 
     pub fn begin(&self) -> FrameWriter<'_> {
+        let producer = self.producer.lock().expect("frame producer lock");
         let (slot, scene_index) = {
             let mut meta = self.meta.lock().expect("frame meta lock");
             let slot = free_slot(&meta);
-            meta.writing = Some(slot);
             if !meta.attached {
                 (slot, None)
             } else {
@@ -142,17 +126,18 @@ impl FrameSlots {
         guard.scene_snapshot = scene_index;
         guard.snapshot_index = scene_index.unwrap_or(0);
         FrameWriter {
+            producer,
             guard,
             scene,
             frames: self,
+            index: slot,
         }
     }
 
-    /// `publish`: makes the writing slot the latest.
-    pub fn publish(&self) {
+    fn publish(&self, index: usize) {
         {
             let mut meta = self.meta.lock().expect("frame meta lock");
-            meta.latest = meta.writing;
+            meta.latest = Some(index);
             meta.published += 1;
         }
         self.cv.notify_all();
@@ -160,6 +145,7 @@ impl FrameSlots {
 
     /// `restate`: re-publishes the newest frame at a new scale.
     pub fn restate(&self, scale: u32) {
+        let _producer = self.producer.lock().expect("frame producer lock");
         let (latest, slot) = {
             let meta = self.meta.lock().expect("frame meta lock");
             let Some(latest) = meta.latest else {
@@ -167,31 +153,22 @@ impl FrameSlots {
             };
             (latest, free_slot(&meta))
         };
-        let (frame, epoch, start, scene) = {
+        let scene = {
             let source = self.slots[latest].lock().expect("frame slot lock");
-            (
-                source.frame,
-                source.epoch,
-                source.start,
-                source.scene_snapshot,
-            )
-        };
-        {
             let mut target = self.slots[slot].lock().expect("frame slot lock");
-            target.scene_snapshot = scene;
-            target.snapshot_index = scene.unwrap_or(0);
-            target.frame = frame;
-            target.epoch = epoch;
-            target.start = start;
+            target.scene_snapshot = source.scene_snapshot;
+            target.snapshot_index = source.snapshot_index;
+            target.frame = source.frame;
+            target.epoch = source.epoch;
+            target.start = source.start;
             target.scale = scale;
-        }
-        {
-            let mut meta = self.meta.lock().expect("frame meta lock");
-            meta.snapshot_index[slot] = scene.unwrap_or(0);
-            meta.latest = Some(slot);
-            meta.published += 1;
-        }
-        self.cv.notify_all();
+            if source.scene_snapshot.is_none() {
+                target.pixels.clone_from(&source.pixels);
+            }
+            source.snapshot_index
+        };
+        self.meta.lock().expect("frame meta lock").snapshot_index[slot] = scene;
+        self.publish(slot);
     }
 
     /// `take`: holds the newest published slot; `fresh` reports whether it is unseen.
@@ -208,6 +185,7 @@ impl FrameSlots {
         let held = held?;
         Some(FrameGuard {
             frames: self,
+            index: held,
             guard: self.slots[held].lock().expect("frame slot lock"),
         })
     }
@@ -239,10 +217,16 @@ impl FrameSlots {
 pub struct FrameWriter<'a> {
     guard: MutexGuard<'a, FrameSnapshot>,
     scene: Option<MutexGuard<'a, Option<Box<SceneSnapshot>>>>,
+    producer: MutexGuard<'a, ()>,
     frames: &'a FrameSlots,
+    index: usize,
 }
 
 impl<'a> FrameWriter<'a> {
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
     pub fn slot(&mut self) -> &mut FrameSnapshot {
         &mut self.guard
     }
@@ -257,7 +241,17 @@ impl<'a> FrameWriter<'a> {
 
     /// Publishes this slot and releases the borrow.
     pub fn publish(self) {
-        self.frames.publish();
+        let Self {
+            producer,
+            guard,
+            scene,
+            frames,
+            index,
+        } = self;
+        drop(guard);
+        drop(scene);
+        frames.publish(index);
+        drop(producer);
     }
 }
 
@@ -265,9 +259,14 @@ impl<'a> FrameWriter<'a> {
 pub struct FrameGuard<'a> {
     frames: &'a FrameSlots,
     guard: MutexGuard<'a, FrameSnapshot>,
+    index: usize,
 }
 
 impl<'a> FrameGuard<'a> {
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
     pub fn slot(&self) -> &FrameSnapshot {
         &self.guard
     }
@@ -293,7 +292,7 @@ impl<'a> FrameGuard<'a> {
     }
 
     /// The attached scene snapshot this slot points at, if the GPU path is on.
-    pub fn scene(&self) -> Option<SceneGuard<'a>> {
+    pub fn scene(&self) -> Option<SceneGuard<'_>> {
         let index = self.guard.scene_snapshot?;
         Some(SceneGuard(
             self.frames.snapshots[index].lock().expect("snapshot lock"),
@@ -307,10 +306,6 @@ pub struct SceneGuard<'a>(MutexGuard<'a, Option<Box<SceneSnapshot>>>);
 impl SceneGuard<'_> {
     pub fn get(&self) -> Option<&SceneSnapshot> {
         self.0.as_deref()
-    }
-
-    pub fn get_mut(&mut self) -> Option<&mut SceneSnapshot> {
-        self.0.as_deref_mut()
     }
 }
 
@@ -419,8 +414,7 @@ mod tests {
         let frames = FrameSlots::new();
         let mut writer = frames.begin();
         writer.slot().frame = 1;
-        frames.publish();
-        drop(writer);
+        writer.publish();
         let mut fresh = false;
         let held = frames.take(&mut fresh).expect("held");
         assert!(fresh && held.frame() == 1);
@@ -448,8 +442,7 @@ mod tests {
                 }
                 let mut writer = frames.begin();
                 writer.slot().frame = 5;
-                frames.publish();
-                drop(writer);
+                writer.publish();
                 while *stage.lock().unwrap() != 2 {
                     std::thread::yield_now();
                 }

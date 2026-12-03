@@ -6,13 +6,16 @@ file(GLOB_RECURSE files
     "${SOURCE_DIR}/runtime/renderer/game/*" "${SOURCE_DIR}/runtime/renderer/gpu/*"
     "${SOURCE_DIR}/runtime/renderer/shaders/scene*" "${SOURCE_DIR}/runtime/renderer/shaders/sprite*"
     "${SOURCE_DIR}/games/*/video/*.cpp")
-list(APPEND files "${SOURCE_DIR}/runtime/renderer/scale.hpp" "${SOURCE_DIR}/include/f3rt/game_video.hpp")
+list(APPEND files "${SOURCE_DIR}/crates/f3rt-video/src/scale.rs" "${SOURCE_DIR}/include/f3rt/game_video.hpp")
 set(failures "")
 set(count 0)
 foreach(file IN LISTS files)
     file(STRINGS "${file}" lines)
     set(number 0)
     foreach(line IN LISTS lines)
+        if(file MATCHES "\\.rs$" AND line STREQUAL "#[cfg(test)]")
+            break()
+        endif()
         math(EXPR number "${number} + 1")
         string(REGEX REPLACE "//.*$" "" code "${line}")
         string(REGEX REPLACE "(<<|>>)[ ]*24" "" code "${code}")  # bit shifts are not geometry

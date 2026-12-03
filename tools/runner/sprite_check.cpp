@@ -7,6 +7,7 @@
 #include "renderer/game/scene.hpp"
 #include "sprites/enhancements.hpp"
 #include "sprites/sprite_system.hpp"
+#include "rust/cxx.h"
 
 #include <algorithm>
 #include <array>

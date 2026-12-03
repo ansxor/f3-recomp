@@ -1,6 +1,6 @@
 //! SDL GPU resource ownership and command submission.
 
-use super::api::{GpuSurface, PresentAcquire, PresentRequest};
+use super::api::{PresentAcquire, PresentRequest};
 use super::pacing::DisplayPacer;
 use super::shaders::Shader;
 use super::user_spirv::LoadedUserShader;
@@ -105,11 +105,23 @@ fn created<T>(handle: *mut T, operation: &str) -> Result<NonNull<T>, String> {
     NonNull::new(handle).ok_or_else(|| failure(operation))
 }
 
-struct Device(NonNull<SDL_GPUDevice>);
+struct Device {
+    handle: NonNull<SDL_GPUDevice>,
+    _video_owner: Option<Rc<dyn std::any::Any>>,
+}
+
+#[derive(Clone)]
+pub struct GpuDevice(Rc<Device>);
+
+impl GpuDevice {
+    pub fn as_ptr(&self) -> *mut SDL_GPUDevice {
+        self.0.raw()
+    }
+}
 
 impl Device {
     fn raw(&self) -> *mut SDL_GPUDevice {
-        self.0.as_ptr()
+        self.handle.as_ptr()
     }
 }
 
@@ -187,18 +199,6 @@ pub struct TextureRef<'a> {
 }
 
 impl<'a> TextureRef<'a> {
-    /// # Safety
-    /// A nonempty host token must identify a live texture on this device for the borrow.
-    pub(super) unsafe fn from_host(surface: &'a GpuSurface, ctx: &GpuContext) -> Option<Self> {
-        Some(Self {
-            device: ctx.device.0,
-            handle: NonNull::new(surface.texture as *mut SDL_GPUTexture)?,
-            width: surface.width,
-            height: surface.height,
-            owner: PhantomData,
-        })
-    }
-
     pub fn width(self) -> u32 {
         self.width
     }
@@ -255,22 +255,18 @@ impl GpuTexture {
             .as_ref()
     }
 
-    pub fn texture_handle(&self) -> usize {
-        self.0
-            .as_ref()
-            .map_or(0, |owned| owned.texture.handle.as_ptr() as usize)
+    pub(super) fn on_device(&self, ctx: &GpuContext) -> Result<Option<TextureRef<'_>>, String> {
+        let Some(owned) = &self.0 else {
+            return Ok(None);
+        };
+        if !Rc::ptr_eq(&owned.device, &ctx.device) {
+            return Err("Comparison texture belongs to a different GPU device".to_owned());
+        }
+        Ok(Some(owned.texture.as_ref()))
     }
 
     pub(super) fn is_valid(&self) -> bool {
         self.0.is_some()
-    }
-
-    pub fn width(&self) -> u32 {
-        self.0.as_ref().map_or(0, |owned| owned.texture.width)
-    }
-
-    pub fn height(&self) -> u32 {
-        self.0.as_ref().map_or(0, |owned| owned.texture.height)
     }
 
     pub(super) fn ensure(
@@ -440,7 +436,11 @@ pub struct GpuContext {
 impl GpuContext {
     /// # Safety
     /// SDL video must be initialized. A nonzero window must remain live until drop.
-    pub(super) unsafe fn new(window: usize, vsync: bool) -> Result<Self, String> {
+    pub(super) unsafe fn new(
+        window: usize,
+        vsync: bool,
+        video_owner: Option<Rc<dyn std::any::Any>>,
+    ) -> Result<Self, String> {
         let window = window as *mut SDL_Window;
         let device = created(
             // SAFETY: SDL video is initialized by contract.
@@ -455,7 +455,10 @@ impl GpuContext {
             },
             "Create SDL GPU device",
         )?;
-        let device = Rc::new(Device(device));
+        let device = Rc::new(Device {
+            handle: device,
+            _video_owner: video_owner,
+        });
         let mut claimed = false;
         let mut sampler = None;
         let initialized = (|| -> Result<(), String> {
@@ -548,7 +551,7 @@ impl GpuContext {
         Ok(GpuTexture(Some(OwnedTexture {
             device: Rc::clone(&self.device),
             texture: TextureHandle {
-                device: self.device.0,
+                device: self.device.handle,
                 handle,
                 width,
                 height,
@@ -687,8 +690,8 @@ impl GpuContext {
         }
     }
 
-    pub fn device_handle(&self) -> usize {
-        self.device.raw() as usize
+    pub fn device(&self) -> GpuDevice {
+        GpuDevice(Rc::clone(&self.device))
     }
 
     #[cfg(target_os = "macos")]
@@ -800,38 +803,26 @@ fn set_swapchain_mode(
     }
 }
 
-type OverlayFn =
-    unsafe extern "C" fn(*mut c_void, *mut SDL_GPUCommandBuffer, *mut SDL_GPUTexture, u32, u32);
+pub type Overlay<'a> = dyn FnMut(OverlayTarget<'_>) -> Result<(), String> + 'a;
 
-#[derive(Clone, Copy)]
-pub(super) struct Overlay {
-    callback: OverlayFn,
-    userdata: *mut c_void,
+/// Borrowed SDL handles for drawing an overlay before submission. They are valid only during
+/// the callback, on the GPU thread, and cannot be retained by native code.
+pub struct OverlayTarget<'a> {
+    command: NonNull<SDL_GPUCommandBuffer>,
+    texture: TextureRef<'a>,
 }
 
-impl Overlay {
-    /// # Safety
-    /// A nonzero callback must have the host overlay ABI and remain valid with its userdata.
-    pub(super) unsafe fn from_host(callback: usize, userdata: usize) -> Option<Self> {
-        (callback != 0).then(|| Self {
-            // SAFETY: the host guarantees the address and signature.
-            callback: unsafe { std::mem::transmute::<usize, OverlayFn>(callback) },
-            userdata: userdata as *mut c_void,
-        })
+impl OverlayTarget<'_> {
+    pub fn belongs_to(&self, device: &GpuDevice) -> bool {
+        self.texture.device == device.0.handle
     }
 
-    fn invoke(self, cmd: &mut CommandBuffer<'_>, target: TextureRef<'_>) {
-        assert_eq!(cmd.ctx.device.0, target.device);
-        // SAFETY: the callback contract covers userdata and the command and target are live.
-        unsafe {
-            (self.callback)(
-                self.userdata,
-                cmd.idle_raw(),
-                target.handle.as_ptr(),
-                target.width,
-                target.height,
-            )
-        };
+    pub fn command(&self) -> *mut SDL_GPUCommandBuffer {
+        self.command.as_ptr()
+    }
+
+    pub fn texture(&self) -> *mut SDL_GPUTexture {
+        self.texture.handle.as_ptr()
     }
 }
 
@@ -943,7 +934,7 @@ impl CommandBuffer<'_> {
             return Ok(idle);
         };
         self.swapchain = Some(TextureHandle {
-            device: self.ctx.device.0,
+            device: self.ctx.device.handle,
             handle,
             width,
             height,
@@ -963,7 +954,7 @@ impl CommandBuffer<'_> {
         Ok(CopyPass {
             handle,
             active: &mut self.active,
-            device: self.ctx.device.0,
+            device: self.ctx.device.handle,
         })
     }
 
@@ -972,7 +963,7 @@ impl CommandBuffer<'_> {
         target: TextureRef<'pass>,
         load: bool,
     ) -> Result<RenderPass<'pass>, String> {
-        assert_eq!(self.ctx.device.0, target.device);
+        assert_eq!(self.ctx.device.handle, target.device);
         let info = SDL_GPUColorTargetInfo {
             texture: target.handle.as_ptr(),
             load_op: if load {
@@ -994,7 +985,7 @@ impl CommandBuffer<'_> {
         Ok(RenderPass {
             handle,
             active: &mut self.active,
-            device: self.ctx.device.0,
+            device: self.ctx.device.handle,
         })
     }
 
@@ -1025,7 +1016,7 @@ impl CommandBuffer<'_> {
         surface: TextureRef<'_>,
         left_pane: Option<TextureRef<'_>>,
         layout: PresentLayout<'_>,
-        overlay: Option<Overlay>,
+        overlay: Option<&mut Overlay<'_>>,
         capture_path: Option<&str>,
     ) -> Result<bool, String> {
         let Some(swapchain) = self.swapchain else {
@@ -1041,7 +1032,10 @@ impl CommandBuffer<'_> {
             .map_or(drawable, |capture| capture.texture.as_ref());
         self.compose_window(surface, left_pane, composition, layout);
         if let Some(overlay) = overlay {
-            overlay.invoke(&mut self, composition);
+            overlay(OverlayTarget {
+                command: self.command.expect("unsubmitted GPU command"),
+                texture: composition,
+            })?;
         }
         if let Some((path, mut capture)) = capture_path.zip(capture) {
             self.blit_copy(capture.texture.as_ref(), drawable);
@@ -1113,8 +1107,8 @@ impl CommandBuffer<'_> {
         load_op: SDL_GPULoadOp,
         filter: SDL_GPUFilter,
     ) {
-        assert_eq!(self.ctx.device.0, source.texture.device);
-        assert_eq!(self.ctx.device.0, destination.texture.device);
+        assert_eq!(self.ctx.device.handle, source.texture.device);
+        assert_eq!(self.ctx.device.handle, destination.texture.device);
         let info = SDL_GPUBlitInfo {
             source: source.sdl(),
             destination: destination.sdl(),
@@ -1217,8 +1211,8 @@ impl CopyPass<'_> {
         size: u32,
         cycle: bool,
     ) {
-        assert_eq!(self.device, source.device.0);
-        assert_eq!(self.device, destination.device.0);
+        assert_eq!(self.device, source.device.handle);
+        assert_eq!(self.device, destination.device.handle);
         assert!(u64::from(source_offset) + u64::from(size) <= u64::from(source.size));
         assert!(size <= destination.size);
         let from = SDL_GPUTransferBufferLocation {
@@ -1240,7 +1234,7 @@ impl CopyPass<'_> {
         destination: TextureRef<'_>,
         cycle: bool,
     ) {
-        assert_eq!(self.device, source.device.0);
+        assert_eq!(self.device, source.device.handle);
         assert_eq!(self.device, destination.device);
         assert!(destination.bytes() <= u64::from(source.size));
         let from = SDL_GPUTextureTransferInfo {
@@ -1257,7 +1251,7 @@ impl CopyPass<'_> {
 
     fn download_texture(&mut self, source: TextureRef<'_>, destination: &mut GpuTransfer) {
         assert_eq!(self.device, source.device);
-        assert_eq!(self.device, destination.device.0);
+        assert_eq!(self.device, destination.device.handle);
         assert!(source.bytes() <= u64::from(destination.size));
         let to = SDL_GPUTextureTransferInfo {
             transfer_buffer: destination.handle.as_ptr(),
@@ -1284,7 +1278,7 @@ pub struct RenderPass<'a> {
 
 impl RenderPass<'_> {
     pub fn bind_pipeline(&mut self, pipeline: &GpuPipeline) {
-        assert_eq!(self.device, pipeline.device.0);
+        assert_eq!(self.device, pipeline.device.handle);
         // SAFETY: the pass and pipeline are live and belong to the same device.
         unsafe { SDL_BindGPUGraphicsPipeline(self.handle.as_ptr(), pipeline.handle.as_ptr()) };
     }
@@ -1295,7 +1289,7 @@ impl RenderPass<'_> {
         buffers: [&GpuBuffer; N],
     ) {
         let handles = buffers.map(|buffer| {
-            assert_eq!(self.device, buffer.device.0);
+            assert_eq!(self.device, buffer.device.handle);
             buffer.handle.as_ptr()
         });
         // SAFETY: the handles describe live buffers on the pass's device.
@@ -1315,7 +1309,7 @@ impl RenderPass<'_> {
         buffers: [&GpuBuffer; N],
     ) {
         let handles = buffers.map(|buffer| {
-            assert_eq!(self.device, buffer.device.0);
+            assert_eq!(self.device, buffer.device.handle);
             buffer.handle.as_ptr()
         });
         // SAFETY: the handles describe live buffers on the pass's device.
@@ -1336,7 +1330,7 @@ impl RenderPass<'_> {
     ) {
         let bindings = bindings.map(|binding| {
             assert_eq!(self.device, binding.texture.device);
-            assert_eq!(self.device, binding.sampler.device.0);
+            assert_eq!(self.device, binding.sampler.device.handle);
             SDL_GPUTextureSamplerBinding {
                 texture: binding.texture.handle.as_ptr(),
                 sampler: binding.sampler.handle.as_ptr(),

@@ -528,10 +528,7 @@ public:
 #ifdef F3RT_GPU
         auto *gpu = render_at(options.border);
         if (!gpu) return std::nullopt;
-        f3rt::rust_video::GpuRenderRequest request;
-        request.sprites = f3rt::rust_video::SpriteList::Presented;
-        request.layer_mask = 511;
-        gpu->render(frame.inner(), rust::Slice<uint32_t>(output.data(), output.size()), request);
+        gpu->render(frame.inner(), rust::Slice<uint32_t>(output.data(), output.size()));
         return output;
 #else
         (void)frame;
@@ -541,33 +538,22 @@ public:
 
 private:
 #ifdef F3RT_GPU
-    f3rt::rust_video::GpuVideo *render_at(unsigned border) {
+    f3rt::rust_video::GpuReference *render_at(unsigned border) {
         if (m_failed) return nullptr;
         auto found = m_gpu.find(border);
         if (found != m_gpu.end()) return &*found->second;
         try {
-            f3rt::rust_video::gpu_init_video();
-            f3rt::GameVideoOptions options;
-            options.border = border;
-            f3rt::rust_video::GameVideoOptions rust_options;
-            rust_options.scale = options.scale;
-            rust_options.border = options.border;
-            f3rt::rust_video::GpuGeometry geometry;
-            geometry.first_line = f3rt::geometry::FIRST_LINE;
-            geometry.height = f3rt::geometry::HEIGHT;
-            auto gpu = f3rt::rust_video::new_gpu_video(
-                0, rust_options, geometry,
+            auto gpu = f3rt::rust_video::new_gpu_reference(
+                border, f3rt::geometry::FIRST_LINE, f3rt::geometry::HEIGHT,
                 rust::Slice<const uint8_t>(m_playfield.data(), m_playfield.size()),
-                rust::Slice<const uint8_t>(m_sprites.data(), m_sprites.size()), false, false,
-                f3rt::rust_video::VideoInterpolation::Off,
-                f3rt::rust_video::InterpolationFields::Geometry, 0);
+                rust::Slice<const uint8_t>(m_sprites.data(), m_sprites.size()));
             return &*m_gpu.emplace(border, std::move(gpu)).first->second;
         } catch (const std::exception &) {
             m_failed = true;
             return nullptr;
         }
     }
-    std::map<unsigned, rust::Box<f3rt::rust_video::GpuVideo>> m_gpu;
+    std::map<unsigned, rust::Box<f3rt::rust_video::GpuReference>> m_gpu;
     bool m_failed = false;
 #else
     void *render_at(unsigned) { return nullptr; }

@@ -13,6 +13,7 @@
 #include "../../tools/commands/sprite_walk.hpp"
 #include "runner.hpp"
 #include "support.hpp"
+#include "rust/cxx.h"
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <array>
@@ -421,7 +422,7 @@ TEST(SpriteSystem, RomMotionGroupPairing) {
     std::unordered_set<uint64_t> previous_ambiguous, current_ambiguous;
     uint64_t paired_frames = 0, grouped = 0, paired_group_sprites = 0, moving_grouped = 0,
              verified = 0, cross_paired = 0, max_error = 0, key_changed = 0, key_change_moved = 0,
-             rejected_group = 0, runs = 0;
+             runs = 0;
     for (uint64_t f = 0; f < frames; ++f) {
         if (!m->run_frame() || m->cpu().halted) break;
         std::array<int16_t, 8192> audio;
@@ -442,9 +443,8 @@ TEST(SpriteSystem, RomMotionGroupPairing) {
         }
         history->capture(scene.inner(), f);
         const auto motion = history->apply(scene.inner(), 0.5f);
-        if (motion.stats.paired) {
+        if (motion.paired) {
             ++paired_frames;
-            rejected_group += motion.stats.sprite_group_rejections;
             for (unsigned i = 0; i < scene.sprite_count; ++i) {
                 const auto &sprite = scene.sprites[i];
                 if (!sprite.group) continue;

@@ -1,6 +1,7 @@
 #include "sprites/enhancements.hpp"
 #include "generated_config/enhancements.hpp"
 #include "f3rt/game_video.hpp"
+#include "rust/cxx.h"
 #include <ostream>
 #include <stdexcept>
 #include <string>

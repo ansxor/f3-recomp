@@ -61,7 +61,7 @@ struct Rule {
     seed: u64,
     rng: u64,
     /// First frame whose mash step has not run.
-    next: u64,
+    next: u128,
     period: u64,
     keys: Vec<u32>,
     held: LocalInputWord,
@@ -188,7 +188,7 @@ impl InputScript {
                 let address = number(&spec[..dot], &where_)?;
                 let value = number(&spec[equals + 1..], &where_)?;
                 if address < u64::from(RAM_BASE)
-                    || address + u64::from(rule.poke_size) > u64::from(RAM_PHYSICAL_END)
+                    || address > u64::from(RAM_PHYSICAL_END - rule.poke_size)
                 {
                     return Err(format!(
                         "{where_}: poke address must be main RAM 0x400000..0x41ffff \
@@ -232,7 +232,7 @@ impl InputScript {
                     ));
                 }
                 rule.rng = rule.seed;
-                rule.next = rule.begin;
+                rule.next = u128::from(rule.begin);
             } else {
                 if next + 1 != tokens.len() {
                     return Err(format!("{where_}: join controls with '+', e.g. right+b1"));
@@ -266,15 +266,15 @@ impl InputScript {
                 result[rule.player] |= rule.hold;
                 continue;
             }
+            let begin = u128::from(rule.begin);
+            let frame = u128::from(frame);
+            let period = u128::from(rule.period);
             if frame < rule.next {
                 rule.rng = rule.seed;
                 rule.held = 0;
-                rule.next = rule.begin;
+                rule.next = begin;
             }
-            // Step on begin, begin+period, ... up to `frame`, like GameplaySchedule's
-            // f % period == 0 steps.
-            let mut step =
-                rule.begin + (rule.next - rule.begin).div_ceil(rule.period) * rule.period;
+            let mut step = begin + (rule.next - begin).div_ceil(period) * period;
             while step <= frame {
                 rule.rng = rule
                     .rng
@@ -286,7 +286,7 @@ impl InputScript {
                 } else {
                     rule.held &= !(1u16 << key);
                 }
-                step += rule.period;
+                step += period;
             }
             rule.next = frame + 1;
             result[rule.player] |= rule.held;

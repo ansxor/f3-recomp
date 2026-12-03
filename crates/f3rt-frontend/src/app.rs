@@ -1,23 +1,16 @@
-//! `runtime/frontend/frontend.cpp`: the frontend driver.
-//!
-//! Phase 1 mechanical port. The generated game data, sprite-group table and differential
-//! oracle stay behind [`FrontendHost`] until Wave 3; everything else (CLI, settings merge,
-//! fast boot, headless execution, SDL window, input, UI, presentation, save slots, captures)
-//! lives here. Netplay is intentionally disabled: `--netplay-*` is rejected with a clear error
-//! because this crate no longer links `runtime/netplay` or a game netplay hook.
+//! Frontend driver. The host supplies generated game data and the independent video oracle.
 
 #[cfg(feature = "sdl")]
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-#[cfg(feature = "sdl")]
-use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use f3rt_machine::ffi::SnapshotSlot;
 use f3rt_machine::machine::{FRAME_PIXELS, PIXEL_CLOCK};
 use f3rt_machine::{Machine, MachineConfig};
+#[cfg(feature = "sdl")]
+use f3rt_video::Geometry;
 #[cfg(all(feature = "sdl", feature = "gpu"))]
 use f3rt_video::SpriteList;
 use f3rt_video::game::SceneSnapshot;
@@ -25,12 +18,10 @@ use f3rt_video::gpu::InterpolationFields;
 #[cfg(all(feature = "sdl", feature = "gpu"))]
 use f3rt_video::gpu::VideoInterpolation;
 #[cfg(all(feature = "sdl", feature = "gpu"))]
-use f3rt_video::gpu::{
-    GpuSurface, GpuVideo, GpuVideoConfig, Postprocess, PresentRequest, PresentTiming, RenderRequest,
-};
+use f3rt_video::gpu::{GpuVideoConfig, Postprocess, PresentRequest, PresentTiming, RenderRequest};
 #[cfg(all(feature = "sdl", feature = "gpu"))]
 use f3rt_video::scale::video_scale_for_window;
-use f3rt_video::{GameVideoOptions, Geometry, VideoScaleMode};
+use f3rt_video::{GameVideoOptions, VideoScaleMode};
 
 use crate::audio_pacer::{AudioPacer, AudioPacerConfig};
 use crate::capture_io::WavWriter;
@@ -45,9 +36,13 @@ use crate::settings::FrontendSettings;
 use crate::settings::InputMapper;
 
 #[cfg(feature = "sdl")]
-use crate::settings::InputEvent;
+use crate::imgui_sdl3::Target as UiTarget;
 #[cfg(feature = "sdl")]
-use crate::ui::{FrontendUi, UiActionKind, UiBindingInfo, UiProfile, UiSettings, UiState};
+use crate::sdl::{AudioStream, Gamepads, SdlSession, WindowSize};
+#[cfg(feature = "sdl")]
+use crate::settings::sdl::scancode;
+#[cfg(feature = "sdl")]
+use crate::ui::{FrontendUi, UiActionKind, UiState};
 
 /// A loaded ROM set plus the generated host's preference directory.
 pub struct LoadedRomSet {
@@ -94,8 +89,8 @@ pub trait FrontendHost: Send + Sync {
         enhancement_overrides: &[String],
         gpu_backend: bool,
     );
-    fn game_boot(&self) -> Option<GameBoot>;
-    fn create_oracle(&self, m: &Machine) -> Option<Box<dyn FrontendOracle + Send>>;
+    fn game_boot(&self) -> Option<GameBoot<'_>>;
+    fn create_oracle(&self, m: &Machine) -> Option<Box<dyn FrontendOracle + Send + '_>>;
     /// One line per registered enhancement; the host owns the generated registry.
     fn list_enhancements(&self) -> String {
         "No game enhancements are registered by this host.\n".to_owned()
@@ -464,38 +459,24 @@ struct AudioStats {
     nonzero: u64,
 }
 
-#[cfg_attr(not(feature = "sdl"), allow(dead_code))]
-pub struct Launch {
+struct Launch {
     settings: FrontendSettings,
-    backend: VideoBackend,
-    scale_mode: VideoScaleMode,
-    automatic_scale: bool,
-    interpolation_fields: InterpolationFields,
-    settings_error: String,
-    config_path: PathBuf,
     config_dir: Option<PathBuf>,
+    #[cfg(feature = "sdl")]
+    backend: VideoBackend,
+    #[cfg(feature = "gpu")]
+    scale_mode: VideoScaleMode,
+    #[cfg(feature = "sdl")]
+    interpolation_fields: InterpolationFields,
+    #[cfg(feature = "sdl")]
+    settings_error: String,
+    #[cfg(feature = "sdl")]
+    config_path: PathBuf,
 }
 
-#[cfg_attr(not(feature = "sdl"), allow(dead_code))]
-pub struct Setup {
+struct Setup<'a> {
     machine: Machine,
-    oracle: Option<Box<dyn FrontendOracle + Send>>,
-    geometry: Geometry,
-    frame_width: u32,
-    frame_height: u32,
-    display_width: u32,
-    display_height: u32,
-    rotation: u32,
-    portrait: bool,
-}
-
-#[cfg(feature = "sdl")]
-fn sdl_error_string() -> String {
-    use std::ffi::CStr;
-    // SAFETY: SDL_GetError returns a NUL-terminated static string.
-    unsafe { CStr::from_ptr(sdl3_sys::error::SDL_GetError()) }
-        .to_string_lossy()
-        .into_owned()
+    oracle: Option<Box<dyn FrontendOracle + Send + 'a>>,
 }
 
 fn help_text() -> String {
@@ -530,32 +511,33 @@ fn help_text() -> String {
 }
 
 /// One emulation command from the presenter thread.
-#[allow(dead_code)]
+#[cfg(feature = "sdl")]
 enum Command {
     Pause,
     Resume,
     Save(PathBuf),
     Load(PathBuf),
+    #[cfg(feature = "gpu")]
     SetScale(u32),
 }
 
-#[cfg_attr(not(feature = "sdl"), allow(dead_code))]
+#[cfg(feature = "sdl")]
 struct Reply {
     message: String,
     loaded: bool,
 }
 
 #[derive(Default)]
-#[cfg_attr(not(feature = "sdl"), allow(dead_code))]
 struct LinkState {
+    #[cfg(feature = "sdl")]
     commands: Vec<Command>,
+    #[cfg(feature = "sdl")]
     replies: Vec<Reply>,
     stop: bool,
     done: bool,
 }
 
 /// Hand-off between the emulation thread (writer of every machine access) and the presenter.
-#[cfg_attr(not(feature = "sdl"), allow(dead_code))]
 struct Link {
     state: Mutex<LinkState>,
     cv: Condvar,
@@ -567,8 +549,8 @@ struct Link {
     deadline: Mutex<Option<Instant>>,
 }
 
-#[cfg_attr(not(feature = "sdl"), allow(dead_code))]
 impl Link {
+    #[cfg(feature = "sdl")]
     fn new() -> Link {
         Link {
             state: Mutex::new(LinkState::default()),
@@ -582,11 +564,13 @@ impl Link {
         }
     }
 
+    #[cfg(feature = "sdl")]
     fn post(&self, command: Command) {
         self.state.lock().expect("link lock").commands.push(command);
         self.cv.notify_all();
     }
 
+    #[cfg(feature = "sdl")]
     fn reply(&self, message: String, loaded: bool) {
         self.state
             .lock()
@@ -596,14 +580,17 @@ impl Link {
         self.cv.notify_all();
     }
 
+    #[cfg(feature = "sdl")]
     fn take_commands(&self) -> Vec<Command> {
         std::mem::take(&mut self.state.lock().expect("link lock").commands)
     }
 
+    #[cfg(feature = "sdl")]
     fn take_replies(&self) -> Vec<Reply> {
         std::mem::take(&mut self.state.lock().expect("link lock").replies)
     }
 
+    #[cfg(feature = "sdl")]
     fn request_stop(&self) {
         self.state.lock().expect("link lock").stop = true;
         self.cv.notify_all();
@@ -614,6 +601,7 @@ impl Link {
         self.cv.notify_all();
     }
 
+    #[cfg(feature = "sdl")]
     fn finished(&self) -> bool {
         self.state.lock().expect("link lock").done
     }
@@ -635,16 +623,20 @@ impl Link {
         }
     }
 
+    #[cfg(feature = "sdl")]
     fn notify_reader(&self) {
+        let _state = self.state.lock().expect("link lock");
         self.cv.notify_all();
     }
 
+    #[cfg(feature = "gpu")]
     fn restate(&self, scale: u32) {
         self.frames.restate(scale);
         self.cv.notify_all();
     }
 
     /// Wakes for a new frame, a reply, stop/done, or shortly before the next frame deadline.
+    #[cfg(feature = "sdl")]
     fn wait_for_work(&self, timeout: Duration) {
         const INPUT_MARGIN: Duration = Duration::from_millis(2);
         let now = Instant::now();
@@ -666,14 +658,24 @@ impl Link {
 }
 
 #[cfg(feature = "sdl")]
-struct AudioStreamHandle(*mut sdl3_sys::everything::SDL_AudioStream);
+struct StopEmulation<'a>(&'a Link);
+
 #[cfg(feature = "sdl")]
-unsafe impl Send for AudioStreamHandle {}
-#[cfg(not(feature = "sdl"))]
-#[cfg_attr(not(feature = "sdl"), allow(dead_code))]
-struct AudioStreamHandle;
-#[cfg(not(feature = "sdl"))]
-unsafe impl Send for AudioStreamHandle {}
+impl Drop for StopEmulation<'_> {
+    fn drop(&mut self) {
+        self.0.request_stop();
+    }
+}
+
+struct FinishEmulation<'a>(Option<&'a Link>);
+
+impl Drop for FinishEmulation<'_> {
+    fn drop(&mut self) {
+        if let Some(link) = self.0 {
+            link.finish();
+        }
+    }
+}
 
 fn fill_snapshot(
     writer: &mut FrameWriter<'_>,
@@ -683,12 +685,13 @@ fn fill_snapshot(
     scheduled: Instant,
 ) {
     let frame = machine.frame;
+    let cpu = writer.scene().is_none();
     let slot: &mut FrameSnapshot = writer.slot();
     slot.frame = frame;
     slot.epoch = epoch;
     slot.scale = scale;
     slot.start = Some(scheduled);
-    if slot.scene_snapshot.is_none() {
+    if cpu {
         let pixels = machine.native_pixels();
         slot.pixels.clear();
         slot.pixels.extend_from_slice(pixels);
@@ -709,14 +712,15 @@ struct Emulator<'a> {
     options: &'a Options,
     link: Option<&'a Link>,
     machine: Machine,
-    oracle: Option<Box<dyn FrontendOracle + Send>>,
+    oracle: Option<Box<dyn FrontendOracle + Send + 'a>>,
     input_script: Option<InputScript>,
     wav: Option<WavWriter>,
-    #[cfg_attr(not(feature = "sdl"), allow(dead_code))]
-    audio: Option<AudioStreamHandle>,
+    #[cfg(feature = "sdl")]
+    audio: Option<&'a AudioStream<'a>>,
     pacer: AudioPacer,
     stats: Arc<Mutex<AudioStats>>,
     samples: Vec<i16>,
+    #[cfg(feature = "sdl")]
     snapshot_options: GameVideoOptions,
     frames: u64,
     executed: u64,
@@ -735,10 +739,6 @@ struct Emulator<'a> {
     motion_totals: Option<MotionTotals>,
 }
 
-// SAFETY: the emulation thread owns the whole `Emulator` for its lifetime; the machine is never
-// shared, and the borrowed host/options/link are `Sync`.
-unsafe impl Send for Emulator<'_> {}
-
 #[derive(Clone, Copy, Debug, Default)]
 struct MotionTotals {
     native_frames: u64,
@@ -752,10 +752,8 @@ struct MotionTotals {
 
 impl<'a> Emulator<'a> {
     fn run(mut self) -> (Self, Option<String>) {
+        let _finish = FinishEmulation(self.link);
         let result = self.run_inner();
-        if let Some(link) = self.link {
-            link.finish();
-        }
         (self, result.err())
     }
 
@@ -763,9 +761,11 @@ impl<'a> Emulator<'a> {
         let mut was_halted = false;
         while !self.finished() {
             self.host.profile_tick();
-            let batch = self.link.map(Link::take_commands).unwrap_or_default();
-            for command in batch {
-                self.apply(command);
+            #[cfg(feature = "sdl")]
+            if let Some(link) = self.link {
+                for command in link.take_commands() {
+                    self.apply(command);
+                }
             }
             self.halted = self.menu_paused;
             if was_halted && !self.halted {
@@ -792,20 +792,8 @@ impl<'a> Emulator<'a> {
         self.frames != 0 && self.executed >= self.frames
     }
 
-    fn install_target(&mut self, writer: &mut FrameWriter<'_>) {
-        if let Some(scene) = writer.scene_mut() {
-            let target = scene as *mut SceneSnapshot;
-            // SAFETY: the writer holds the scene exclusively for as long as the slot is
-            // unpublished; every caller clears `snapshot_target` before publishing.
-            self.machine.snapshot_target = unsafe { SnapshotSlot::from_raw(target) };
-        }
-    }
-
-    fn begin_unpublished(&mut self) -> Option<FrameWriter<'a>> {
-        let link = self.link?;
-        let mut writer = link.frames.begin();
-        self.install_target(&mut writer);
-        Some(writer)
+    fn begin_unpublished(&self) -> Option<FrameWriter<'a>> {
+        self.link.map(|link| link.frames.begin())
     }
 
     fn verify_frame(&mut self, captured: Option<&SceneSnapshot>) -> Result<(), String> {
@@ -848,7 +836,7 @@ impl<'a> Emulator<'a> {
                 *word |= scripted;
             }
         }
-        let writer = self.begin_unpublished();
+        let mut writer = self.begin_unpublished();
         let scheduled = if self.pace {
             self.next_frame
         } else {
@@ -859,9 +847,8 @@ impl<'a> Emulator<'a> {
             let next_frame = self.machine.frame + 1;
             script.poke(&mut self.machine, next_frame);
         }
-        let result = self.machine.run_frame();
-        self.machine.snapshot_target = None;
-        if !result? {
+        let target = writer.as_mut().and_then(FrameWriter::scene_mut);
+        if !self.machine.run_frame_into(target)? {
             return Err(format!("CPU halted at {}", self.machine.cpu.pc));
         }
         self.host.profile_frame(self.machine.frame);
@@ -876,8 +863,8 @@ impl<'a> Emulator<'a> {
         scheduled: Instant,
     ) -> Result<(), String> {
         self.executed += 1;
-        self.machine.snapshot_target = None;
         if let Some(link) = self.link {
+            link.frame.store(self.machine.frame, Ordering::Relaxed);
             link.executed.store(self.executed, Ordering::Relaxed);
         }
         if let Some(mut writer) = writer {
@@ -928,14 +915,15 @@ impl<'a> Emulator<'a> {
         Ok(())
     }
 
+    #[cfg(feature = "sdl")]
     fn publish_jump(&mut self, writer: Option<FrameWriter<'_>>) {
-        self.machine.snapshot_target = None;
         self.epoch += 1;
         self.next_frame = Instant::now();
         let Some(mut writer) = writer else {
             return;
         };
         if let Some(link) = self.link {
+            link.frame.store(self.machine.frame, Ordering::Relaxed);
             *link.deadline.lock().expect("deadline lock") = Some(self.next_frame);
         }
         fill_snapshot(
@@ -951,6 +939,7 @@ impl<'a> Emulator<'a> {
         }
     }
 
+    #[cfg(feature = "sdl")]
     fn apply(&mut self, command: Command) {
         if let Err(error) = self.apply_inner(command)
             && let Some(link) = self.link
@@ -959,13 +948,15 @@ impl<'a> Emulator<'a> {
         }
     }
 
+    #[cfg(feature = "sdl")]
     fn apply_inner(&mut self, command: Command) -> Result<(), String> {
         match command {
             Command::Pause => self.menu_paused = true,
             Command::Resume => self.menu_paused = false,
+            #[cfg(feature = "gpu")]
             Command::SetScale(scale) => {
                 self.emu_scale = scale;
-                if self.halted
+                if self.menu_paused
                     && let Some(link) = self.link
                 {
                     link.restate(scale);
@@ -985,20 +976,18 @@ impl<'a> Emulator<'a> {
             }
             Command::Load(path) => {
                 let mut writer = self.begin_unpublished();
-                let result = crate::state::state_slot(
+                crate::state::load_slot_into(
                     &mut self.machine,
                     &path,
                     self.snapshot_options.scale,
                     self.snapshot_options.border,
-                    false,
-                );
-                self.machine.snapshot_target = None;
-                result?;
+                    writer.as_mut().and_then(FrameWriter::scene_mut),
+                )?;
                 if let Some(oracle) = self.oracle.as_mut() {
                     oracle.reset();
                 }
                 self.clear_audio()?;
-                self.publish_jump(writer.take());
+                self.publish_jump(writer);
                 if let Some(link) = self.link {
                     link.reply(format!("Loaded {}", path.display()), true);
                 }
@@ -1019,7 +1008,13 @@ impl<'a> Emulator<'a> {
                 None
             };
         let state = link.state.lock().expect("link lock");
-        let ready = |state: &LinkState| state.stop || !state.commands.is_empty();
+        let ready = |state: &LinkState| {
+            #[cfg(feature = "sdl")]
+            if !state.commands.is_empty() {
+                return true;
+            }
+            state.stop
+        };
         if self.pace && !self.halted && now < self.next_frame {
             let wait = (self.next_frame - now).max(Duration::from_nanos(1));
             let _guard = link
@@ -1044,49 +1039,16 @@ impl<'a> Emulator<'a> {
             wav.append(data)?;
         }
         #[cfg(feature = "sdl")]
-        if let Some(stream) = self.audio.as_ref() {
-            let stream = stream.0;
-            // SAFETY: the stream handle outlives the emulation thread and is only used here.
-            let backlog = unsafe { sdl3_sys::audio::SDL_GetAudioStreamQueued(stream) };
-            if backlog < 0 {
-                return Err(sdl_error_string());
+        if let Some(stream) = self.audio {
+            let action = self.pacer.before_push(stream.queued_frames()?, count);
+            if action.drop_backlog {
+                stream.clear()?;
             }
-            let action = self.pacer.before_push(backlog as usize / 4, count);
-            if action.drop_backlog && !unsafe { sdl3_sys::audio::SDL_ClearAudioStream(stream) } {
-                return Err(sdl_error_string());
-            }
-            if action.lead_silence_frames != 0 {
-                let silence = vec![0i16; action.lead_silence_frames * 2];
-                if !unsafe {
-                    sdl3_sys::audio::SDL_PutAudioStreamData(
-                        stream,
-                        silence.as_ptr().cast(),
-                        (action.lead_silence_frames * 4) as i32,
-                    )
-                } {
-                    return Err(sdl_error_string());
-                }
-            }
-            if !unsafe {
-                sdl3_sys::audio::SDL_PutAudioStreamData(
-                    stream,
-                    data.as_ptr().cast(),
-                    (count * 4) as i32,
-                )
-            } {
-                return Err(sdl_error_string());
-            }
-            let queued = unsafe { sdl3_sys::audio::SDL_GetAudioStreamQueued(stream) };
-            if queued < 0 {
-                return Err(sdl_error_string());
-            }
-            let ratio = self.pacer.after_push(queued as usize / 4);
-            if self.options.throttle
-                && !unsafe {
-                    sdl3_sys::audio::SDL_SetAudioStreamFrequencyRatio(stream, ratio as f32)
-                }
-            {
-                return Err(sdl_error_string());
+            stream.lead_silence(action.lead_silence_frames)?;
+            stream.put(data)?;
+            let ratio = self.pacer.after_push(stream.queued_frames()?);
+            if self.options.throttle {
+                stream.set_ratio(ratio as f32)?;
             }
         }
         Ok(())
@@ -1114,13 +1076,10 @@ impl<'a> Emulator<'a> {
         }
     }
 
+    #[cfg(feature = "sdl")]
     fn clear_audio(&mut self) -> Result<(), String> {
-        #[cfg(feature = "sdl")]
-        if let Some(stream) = self.audio.as_ref() {
-            // SAFETY: the stream handle is live.
-            if !unsafe { sdl3_sys::audio::SDL_ClearAudioStream(stream.0) } {
-                return Err(sdl_error_string());
-            }
+        if let Some(stream) = self.audio {
+            stream.clear()?;
         }
         self.pacer.reset();
         Ok(())
@@ -1233,7 +1192,7 @@ fn run_fast_boot_if_active(
     context: FastBootContext<'_>,
     machine: &mut Machine,
     stats: &Arc<Mutex<AudioStats>>,
-    cancelled: Option<Box<dyn Fn() -> bool + 'static>>,
+    cancelled: Option<crate::fast_boot::CancelCheck<'_>>,
 ) -> Result<Option<(u64, bool)>, String> {
     let FastBootContext {
         host,
@@ -1287,7 +1246,7 @@ fn run_headless(
     host: &dyn FrontendHost,
     options: &Options,
     launch: Launch,
-    setup: Setup,
+    setup: Setup<'_>,
 ) -> Result<(), String> {
     let Setup {
         mut machine,
@@ -1329,6 +1288,7 @@ fn run_headless(
         oracle,
         input_script: input_script.take(),
         wav,
+        #[cfg(feature = "sdl")]
         audio: None,
         pacer: AudioPacer::new(AudioPacerConfig {
             rate: audio_rate,
@@ -1338,6 +1298,7 @@ fn run_headless(
         }),
         stats,
         samples: vec![0; 8192],
+        #[cfg(feature = "sdl")]
         snapshot_options: options.video,
         frames: options.frames,
         executed,
@@ -1362,174 +1323,7 @@ fn run_headless(
     emulator.finalize()
 }
 
-#[cfg(feature = "sdl")]
-fn sdl_check(ok: bool) -> Result<(), String> {
-    if ok { Ok(()) } else { Err(sdl_error_string()) }
-}
-
-#[cfg(feature = "sdl")]
-fn cstring(text: &str) -> Result<std::ffi::CString, String> {
-    std::ffi::CString::new(text).map_err(|_| "String contains NUL".to_owned())
-}
-
-#[cfg(feature = "sdl")]
-struct SdlQuit;
-
-#[cfg(feature = "sdl")]
-impl SdlQuit {
-    fn init(flags: sdl3_sys::everything::SDL_InitFlags) -> Result<SdlQuit, String> {
-        // SAFETY: SDL initialization has no preconditions; balanced by `SDL_Quit` in Drop.
-        if unsafe { sdl3_sys::everything::SDL_Init(flags) } {
-            Ok(SdlQuit)
-        } else {
-            Err(sdl_error_string())
-        }
-    }
-}
-
-#[cfg(feature = "sdl")]
-impl Drop for SdlQuit {
-    fn drop(&mut self) {
-        // SAFETY: initialized in `SdlQuit::init`.
-        unsafe { sdl3_sys::everything::SDL_Quit() };
-    }
-}
-
-#[cfg(feature = "sdl")]
-struct WindowHandle(*mut sdl3_sys::everything::SDL_Window);
-
-#[cfg(feature = "sdl")]
-impl WindowHandle {
-    #[cfg(feature = "gpu")]
-    fn new(
-        title: &str,
-        width: i32,
-        height: i32,
-        flags: sdl3_sys::everything::SDL_WindowFlags,
-    ) -> Result<WindowHandle, String> {
-        let title = cstring(title)?;
-        // SAFETY: the title is NUL-terminated and the window is destroyed in Drop.
-        let window =
-            unsafe { sdl3_sys::everything::SDL_CreateWindow(title.as_ptr(), width, height, flags) };
-        if window.is_null() {
-            return Err(sdl_error_string());
-        }
-        Ok(WindowHandle(window))
-    }
-}
-
-#[cfg(feature = "sdl")]
-impl Drop for WindowHandle {
-    fn drop(&mut self) {
-        // SAFETY: created by SDL_CreateWindow in `new`, destroyed once.
-        unsafe { sdl3_sys::everything::SDL_DestroyWindow(self.0) };
-    }
-}
-
-#[cfg(feature = "sdl")]
-struct RendererHandle(*mut sdl3_sys::everything::SDL_Renderer);
-
-#[cfg(feature = "sdl")]
-impl Drop for RendererHandle {
-    fn drop(&mut self) {
-        // SAFETY: created by SDL_CreateWindowAndRenderer, destroyed once.
-        unsafe { sdl3_sys::everything::SDL_DestroyRenderer(self.0) };
-    }
-}
-
-#[cfg(feature = "sdl")]
-struct TextureHandle(*mut sdl3_sys::everything::SDL_Texture);
-
-#[cfg(feature = "sdl")]
-impl Drop for TextureHandle {
-    fn drop(&mut self) {
-        // SAFETY: created by SDL_CreateTexture, destroyed once.
-        unsafe { sdl3_sys::everything::SDL_DestroyTexture(self.0) };
-    }
-}
-
-#[cfg(feature = "sdl")]
-impl Drop for AudioStreamHandle {
-    fn drop(&mut self) {
-        // SAFETY: created by SDL_OpenAudioDeviceStream, destroyed once.
-        unsafe { sdl3_sys::everything::SDL_DestroyAudioStream(self.0) };
-    }
-}
-
-#[cfg(feature = "sdl")]
-fn texture_scale_mode(filter: &str) -> sdl3_sys::everything::SDL_ScaleMode {
-    if filter == "linear" {
-        sdl3_sys::everything::SDL_SCALEMODE_LINEAR
-    } else {
-        sdl3_sys::everything::SDL_SCALEMODE_NEAREST
-    }
-}
-
-#[cfg(feature = "sdl")]
-fn convert_event(event: &sdl3_sys::everything::SDL_Event) -> Option<InputEvent> {
-    // SAFETY: every SDL event starts with its type, and each union member is read under its tag.
-    unsafe {
-        let kind = event.r#type;
-        if kind == sdl3_sys::everything::SDL_EVENT_KEY_DOWN.0
-            || kind == sdl3_sys::everything::SDL_EVENT_KEY_UP.0
-        {
-            let key = &event.key;
-            return Some(InputEvent::Key {
-                scancode: key.scancode.0,
-                down: key.down,
-                repeat: key.repeat,
-                alt: key.r#mod.0 & sdl3_sys::everything::SDL_KMOD_ALT.0 != 0,
-            });
-        }
-        if kind == sdl3_sys::everything::SDL_EVENT_GAMEPAD_BUTTON_DOWN.0
-            || kind == sdl3_sys::everything::SDL_EVENT_GAMEPAD_BUTTON_UP.0
-        {
-            let button = &event.gbutton;
-            return Some(InputEvent::GamepadButton {
-                which: button.which.0,
-                button: i32::from(button.button),
-                down: button.down,
-            });
-        }
-        if kind == sdl3_sys::everything::SDL_EVENT_GAMEPAD_AXIS_MOTION.0 {
-            let axis = &event.gaxis;
-            return Some(InputEvent::GamepadAxis {
-                which: axis.which.0,
-                axis: i32::from(axis.axis),
-                value: axis.value,
-            });
-        }
-        if kind == sdl3_sys::everything::SDL_EVENT_GAMEPAD_ADDED.0 {
-            return Some(InputEvent::GamepadAdded {
-                which: event.gdevice.which.0,
-            });
-        }
-        if kind == sdl3_sys::everything::SDL_EVENT_GAMEPAD_REMOVED.0 {
-            return Some(InputEvent::GamepadRemoved {
-                which: event.gdevice.which.0,
-            });
-        }
-        if kind == sdl3_sys::everything::SDL_EVENT_WINDOW_FOCUS_LOST.0 {
-            return Some(InputEvent::WindowFocusLost);
-        }
-    }
-    None
-}
-
-#[cfg(all(feature = "sdl", feature = "gpu"))]
-unsafe extern "C" fn overlay_trampoline(
-    userdata: *mut std::ffi::c_void,
-    command: *mut sdl3_sys::everything::SDL_GPUCommandBuffer,
-    texture: *mut sdl3_sys::everything::SDL_GPUTexture,
-    width: u32,
-    height: u32,
-) {
-    // SAFETY: the host installs a live `FrontendUi` pointer for exactly this callback ABI.
-    let ui = unsafe { &mut *(userdata as *mut FrontendUi) };
-    ui.render_gpu(command, texture, width, height);
-}
-
-#[cfg(all(feature = "sdl", feature = "gpu"))]
+#[cfg(feature = "gpu")]
 struct MotionReadout {
     begin: Instant,
     native: u64,
@@ -1662,95 +1456,66 @@ fn run_windowed(
     host: &dyn FrontendHost,
     options: &Options,
     launch: Launch,
-    setup: Setup,
+    setup: Setup<'_>,
 ) -> Result<(), String> {
-    use sdl3_sys::everything::*;
-
-    #[allow(unused_mut)]
     let Launch {
         mut settings,
         backend,
+        #[cfg(feature = "gpu")]
         mut scale_mode,
-        mut automatic_scale,
         interpolation_fields,
         settings_error,
         config_path,
         config_dir,
     } = launch;
-    #[allow(unused_mut)]
     let Setup {
         mut machine,
-        mut oracle,
-        geometry,
-        frame_width,
-        frame_height,
-        display_width,
-        display_height,
-        rotation,
-        portrait,
+        oracle,
     } = setup;
-    #[allow(unused_mut)]
-    let mut video_options = options.video;
-    let mut video_filter = options.video_filter.clone();
-    #[allow(unused_mut)]
-    let mut video_interp = options.video_interp.clone();
-    #[allow(unused_mut)]
-    let mut video_interp_fields = options.video_interp_fields.clone();
-    #[cfg(not(feature = "gpu"))]
-    {
-        let _ = (
-            &scale_mode,
-            automatic_scale,
-            &geometry,
-            portrait,
-            &video_interp_fields,
-        );
-    }
+    let geometry = Geometry::from_video(&machine.roms.video);
+    let frame_width = options.video.width(&geometry);
+    let frame_height = options.video.height(&geometry);
+    let rotation = machine.roms.video.rotation;
+    let portrait = matches!(rotation, 90 | 270);
+    let (display_width, display_height) = if portrait {
+        (frame_height, frame_width)
+    } else {
+        (frame_width, frame_height)
+    };
+    let video_options = options.video;
+    #[cfg(feature = "gpu")]
+    let mut video_options = video_options;
+    #[cfg(feature = "gpu")]
+    let mut automatic_scale = scale_mode != VideoScaleMode::Fixed;
     let frame_time =
         Duration::from_nanos(1_000_000_000u64 * u64::from(FRAME_PIXELS) / u64::from(PIXEL_CLOCK));
-    let quit = Arc::new(AtomicBool::new(false));
-    let init_flags = SDL_INIT_VIDEO
-        | SDL_INIT_GAMEPAD
-        | if options.sound {
-            SDL_INIT_AUDIO
-        } else {
-            SDL_InitFlags(0)
-        };
-    let _sdl = SdlQuit::init(init_flags)?;
+    let mut quit = false;
+    let sdl = SdlSession::new(true, options.sound)?;
     let title = format!("f3rt — {}", options.set);
-    let window: WindowHandle;
-    #[allow(unused_assignments)]
-    let mut renderer: Option<RendererHandle> = None;
-    #[allow(unused_assignments)]
-    let mut texture: Option<TextureHandle> = None;
+    let window;
+    let cpu;
+    let ui_target;
     #[cfg(feature = "gpu")]
-    let mut gpu: Option<GpuVideo> = None;
+    let mut gpu;
 
     if backend == VideoBackend::Gpu {
         #[cfg(not(feature = "gpu"))]
-        {
-            return Err("--video-backend gpu requires a GPU-enabled build".to_owned());
-        }
+        return Err("--video-backend gpu requires a GPU-enabled build".to_owned());
         #[cfg(feature = "gpu")]
         {
-            let flags = SDL_WINDOW_RESIZABLE
-                | if automatic_scale {
-                    SDL_WINDOW_HIGH_PIXEL_DENSITY
-                } else {
-                    SDL_WindowFlags(0)
-                };
             let height = if portrait { display_height * 3 } else { 696 };
-            window = WindowHandle::new(&title, (display_width * 3) as i32, height as i32, flags)?;
+            window = sdl.window(
+                &title,
+                WindowSize::new(display_width * 3, height),
+                true,
+                automatic_scale,
+            )?;
             if automatic_scale {
-                let mut pixel_width = 0;
-                let mut pixel_height = 0;
-                sdl_check(unsafe {
-                    SDL_GetWindowSizeInPixels(window.0, &mut pixel_width, &mut pixel_height)
-                })?;
+                let size = window.pixel_size()?;
                 video_options.scale = video_scale_for_window(
                     scale_mode,
-                    pixel_width.max(0) as u32,
-                    pixel_height.max(0) as u32,
+                    size.width,
+                    size.height,
                     video_options.border,
                     portrait,
                     &geometry,
@@ -1759,21 +1524,13 @@ fn run_windowed(
             let config = GpuVideoConfig {
                 options: video_options,
                 geometry,
-                linear: video_filter == "linear",
+                linear: options.video_filter == "linear",
                 vsync: options.throttle,
-                interpolation: parse_interpolation_mode(&video_interp),
+                interpolation: parse_interpolation_mode(&options.video_interp),
                 fields: interpolation_fields,
                 rotation,
             };
-            // SAFETY: SDL video is initialized and the window outlives the renderer.
-            let mut video = unsafe {
-                GpuVideo::new(
-                    window.0 as usize,
-                    config,
-                    machine.graphics_assets.playfield_tiles(),
-                    machine.graphics_assets.sprite_tiles(),
-                )?
-            };
+            let mut video = window.gpu(config, &machine.graphics_assets)?;
             video.set_scale_mode(scale_mode);
             if options.postprocess != "off" {
                 let preset = if options.postprocess == "crt" {
@@ -1783,148 +1540,62 @@ fn run_windowed(
                 };
                 video.set_postprocess(preset, &options.user_shader)?;
             }
+            ui_target = UiTarget::Gpu {
+                window: window.clone(),
+                device: video.device(),
+            };
             gpu = Some(video);
+            cpu = None;
         }
     } else {
-        let mut raw_window = std::ptr::null_mut();
-        let mut raw_renderer = std::ptr::null_mut();
-        let title = cstring(&title)?;
-        sdl_check(unsafe {
-            SDL_CreateWindowAndRenderer(
-                title.as_ptr(),
-                (display_width * 3) as i32,
-                (display_height * 3) as i32,
-                SDL_WINDOW_RESIZABLE,
-                &mut raw_window,
-                &mut raw_renderer,
-            )
-        })?;
-        window = WindowHandle(raw_window);
-        renderer = Some(RendererHandle(raw_renderer));
-        sdl_check(unsafe {
-            SDL_SetRenderLogicalPresentation(
-                raw_renderer,
-                display_width as i32,
-                display_height as i32,
-                SDL_LOGICAL_PRESENTATION_LETTERBOX,
-            )
-        })?;
-        let texture_ptr = unsafe {
-            SDL_CreateTexture(
-                raw_renderer,
-                SDL_PIXELFORMAT_ARGB8888,
-                SDL_TEXTUREACCESS_STREAMING,
-                frame_width as i32,
-                frame_height as i32,
-            )
-        };
-        if texture_ptr.is_null() {
-            return Err(sdl_error_string());
+        let renderer = sdl.renderer(
+            &title,
+            WindowSize::new(display_width * 3, display_height * 3),
+            WindowSize::new(display_width, display_height),
+        )?;
+        let texture = renderer.create_texture(
+            WindowSize::new(frame_width, frame_height),
+            options.video_filter == "linear",
+        )?;
+        window = renderer.window().clone();
+        ui_target = UiTarget::Cpu(renderer.clone());
+        cpu = Some((renderer, texture));
+        #[cfg(feature = "gpu")]
+        {
+            gpu = None;
         }
-        texture = Some(TextureHandle(texture_ptr));
-        sdl_check(unsafe {
-            SDL_SetTextureScaleMode(texture_ptr, texture_scale_mode(&video_filter))
-        })?;
     }
 
-    let mut audio: Option<AudioStreamHandle> = None;
-    let mut audio_target_frames = 0usize;
-    if options.sound {
-        let audio_rate = machine.audio_sample_rate();
-        // SAFETY: hint name is a static SDL string and the value is NUL-terminated.
-        unsafe {
-            SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, c"512".as_ptr());
-        }
-        let spec = SDL_AudioSpec {
-            format: SDL_AUDIO_S16,
-            channels: 2,
-            freq: audio_rate as i32,
-        };
-        // SAFETY: a valid SDL audio spec; the stream is destroyed by the handle's Drop.
-        let stream = unsafe {
-            SDL_OpenAudioDeviceStream(
-                SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
-                &spec,
-                None,
-                std::ptr::null_mut(),
-            )
-        };
-        if stream.is_null() {
-            return Err(sdl_error_string());
-        }
-        let handle = AudioStreamHandle(stream);
-        let mut device_spec = SDL_AudioSpec::default();
-        let mut device_frames = 0;
-        sdl_check(unsafe {
-            SDL_GetAudioDeviceFormat(
-                SDL_GetAudioStreamDevice(stream),
-                &mut device_spec,
-                &mut device_frames,
-            )
-        })?;
-        let period_frames = device_frames.max(0) as u64 * u64::from(audio_rate)
-            / u64::from(device_spec.freq.max(1) as u32);
-        let emulated_frame_frames =
-            u64::from(audio_rate) * u64::from(FRAME_PIXELS) / u64::from(PIXEL_CLOCK);
-        audio_target_frames = (2 * period_frames + emulated_frame_frames) as usize;
-        sdl_check(unsafe { SDL_ResumeAudioStreamDevice(stream) })?;
-        sdl_check(unsafe { SDL_SetAudioStreamGain(stream, settings.volume) })?;
-        audio = Some(handle);
-    }
-
-    let mut pixel_width = 0;
-    let mut pixel_height = 0;
-    sdl_check(unsafe { SDL_GetWindowSizeInPixels(window.0, &mut pixel_width, &mut pixel_height) })?;
-    let mut input = InputMapper::new(&settings);
-    #[cfg(feature = "gpu")]
-    let gpu_device = gpu.as_ref().map_or(std::ptr::null_mut(), |gpu| {
-        gpu.device() as *mut SDL_GPUDevice
-    });
-    #[cfg(not(feature = "gpu"))]
-    let gpu_device: *mut SDL_GPUDevice = std::ptr::null_mut();
-    let mut ui = FrontendUi::new(
-        window.0,
-        renderer.as_ref().map_or(std::ptr::null_mut(), |r| r.0),
-        gpu_device,
-        UiSettings::from(&settings),
-    );
-    let driver = {
-        // SAFETY: SDL owns the returned static string.
-        let name = unsafe { SDL_GetCurrentVideoDriver() };
-        if name.is_null() {
-            String::new()
-        } else {
-            // SAFETY: a NUL-terminated static string.
-            unsafe { std::ffi::CStr::from_ptr(name) }
-                .to_string_lossy()
-                .into_owned()
-        }
+    let audio = options
+        .sound
+        .then(|| sdl.playback(machine.audio_sample_rate(), settings.volume))
+        .transpose()?;
+    let audio_target_frames = if let Some(stream) = &audio {
+        let rate = machine.audio_sample_rate();
+        let period = stream.period_frames(rate)?;
+        let emulated_frame = u64::from(rate) * u64::from(FRAME_PIXELS) / u64::from(PIXEL_CLOCK);
+        (2 * period + emulated_frame) as usize
+    } else {
+        0
     };
+    let size = window.pixel_size()?;
+    let mut input = InputMapper::new(&settings);
+    let mut ui = FrontendUi::new(ui_target, settings.clone());
     println!(
         "window_open video_driver={} renderer={} internal={}x{} pixels={}x{} scale={} filter={} interp={} interp_fields={}",
-        driver,
-        if renderer.is_some() {
-            "cpu"
-        } else {
-            "enhanced"
-        },
+        sdl.driver(),
+        if cpu.is_some() { "cpu" } else { "enhanced" },
         display_width,
         display_height,
-        pixel_width,
-        pixel_height,
+        size.width,
+        size.height,
         video_options.scale,
-        video_filter,
-        video_interp,
+        options.video_filter,
+        options.video_interp,
         interpolation_fields_name(interpolation_fields),
     );
     if options.motion_interp {
-        // SAFETY: the window and display are live.
-        let display = unsafe { SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window.0)) };
-        let hz = if display.is_null() {
-            0.0
-        } else {
-            unsafe { (*display).refresh_rate }
-        };
+        let hz = window.display_mode().map_or(0.0, |mode| mode.refresh_rate);
         println!(
             "motion_interp=on display_hz={:.0} emulation_hz={:.3} temporal_pacing={}",
             hz,
@@ -1936,12 +1607,12 @@ fn run_windowed(
             },
         );
     }
-    let mut wav = if options.wav.as_os_str().is_empty() {
+    let wav = if options.wav.as_os_str().is_empty() {
         None
     } else {
         Some(WavWriter::new(&options.wav, machine.audio_sample_rate())?)
     };
-    let mut input_script = if options.inputs.as_os_str().is_empty() {
+    let input_script = if options.inputs.as_os_str().is_empty() {
         None
     } else {
         Some(InputScript::load(&options.inputs.to_string_lossy())?)
@@ -1954,8 +1625,7 @@ fn run_windowed(
         ..UiState::default()
     };
     let stats = Arc::new(Mutex::new(AudioStats::default()));
-    let boot_stats = Arc::clone(&stats);
-    let boot_quit = Arc::clone(&quit);
+    let mut gamepads = Gamepads::default();
     let boot = run_fast_boot_if_active(
         FastBootContext {
             host,
@@ -1965,26 +1635,24 @@ fn run_windowed(
             headless: false,
         },
         &mut machine,
-        &boot_stats,
-        Some(Box::new(move || {
-            // SAFETY: SDL video is initialized and this runs on the main thread.
-            unsafe { SDL_PumpEvents() };
-            let mut event = SDL_Event { r#type: 0 };
-            // SAFETY: `event` is writable.
-            while unsafe { SDL_PollEvent(&mut event) } {
-                // SAFETY: every event begins with its type.
-                if unsafe { event.r#type } == SDL_EVENT_QUIT.0 {
-                    boot_quit.store(true, Ordering::Relaxed);
+        &stats,
+        Some(Box::new(|| {
+            while let Some(event) = sdl.poll() {
+                if event.quit() {
+                    quit = true;
+                }
+                if let Some(input_event) = gamepads.input(&sdl, &event) {
+                    input.process_event(&input_event, true);
                 }
             }
-            boot_quit.load(Ordering::Relaxed)
+            quit
         })),
     )?;
     let executed = boot.map_or(0, |(frames, _)| frames);
     if boot.is_some_and(|(_, cache_loaded)| cache_loaded) {
         input.release();
         if let Some(stream) = audio.as_ref() {
-            sdl_check(unsafe { SDL_ClearAudioStream(stream.0) })?;
+            stream.clear()?;
         }
     }
     let pacer = AudioPacer::new(AudioPacerConfig {
@@ -1993,7 +1661,8 @@ fn run_windowed(
         max_queue_ms: MAX_AUDIO_QUEUE_MS,
         throttle: options.throttle,
     });
-    let link = Arc::new(Link::new());
+    let link = Link::new();
+    link.frame.store(machine.frame, Ordering::Relaxed);
     #[cfg(feature = "gpu")]
     if gpu.is_some() {
         let video = machine.roms.video;
@@ -2001,7 +1670,7 @@ fn run_windowed(
             std::array::from_fn(|_| Box::new(SceneSnapshot::new(&video)));
         link.frames.attach_snapshots(snapshots);
     }
-    #[allow(unused_mut)]
+    #[cfg(feature = "gpu")]
     let mut gpu_fdp_frames = 0u64;
     std::thread::scope(|scope| -> Result<(), String> {
         let link_ref: &Link = &link;
@@ -2010,10 +1679,10 @@ fn run_windowed(
             options,
             link: Some(link_ref),
             machine,
-            oracle: oracle.take(),
-            input_script: input_script.take(),
-            wav: wav.take(),
-            audio: audio.take(),
+            oracle,
+            input_script,
+            wav,
+            audio: audio.as_ref(),
             pacer,
             stats: Arc::clone(&stats),
             samples: vec![0; 8192],
@@ -2035,7 +1704,9 @@ fn run_windowed(
             motion_totals: None,
         };
         let handle = scope.spawn(move || emulator.run());
+        let stop = StopEmulation(link_ref);
         let mut menu_sent = false;
+        let mut menu_opened = false;
         let mut screenshot_pending = false;
         let mut surface_saved = false;
         let mut surface_valid = false;
@@ -2086,9 +1757,7 @@ fn run_windowed(
         #[cfg(feature = "gpu")]
         let mut scale_changes = 0u64;
         #[cfg(feature = "gpu")]
-        let mut observed_pixel_width = pixel_width;
-        #[cfg(feature = "gpu")]
-        let mut observed_pixel_height = pixel_height;
+        let mut observed_size = size;
         #[cfg(feature = "gpu")]
         let mut scale_pending = false;
         #[cfg(feature = "gpu")]
@@ -2097,55 +1766,38 @@ fn run_windowed(
         let mut scale_last_resize = Instant::now();
 
         let loop_result = (|| -> Result<(), String> {
-            while !quit.load(Ordering::Relaxed) {
+            while !quit {
                 let mut refresh = false;
-                let mut event = SDL_Event { r#type: 0 };
-                // SAFETY: `event` is writable for SDL_PollEvent.
-                while unsafe { SDL_PollEvent(&mut event) } {
-                    // SAFETY: every event begins with its type.
-                    let kind = unsafe { event.r#type };
-                    if kind == SDL_EVENT_QUIT.0 {
-                        quit.store(true, Ordering::Relaxed);
+                while let Some(event) = sdl.poll() {
+                    if event.quit() {
+                        quit = true;
                     }
                     let was_open = ui.open();
-                    let consumed = ui.process_event(&event);
-                    if let Some(input_event) = convert_event(&event) {
+                    let consumed = ui.process_event(&event)?;
+                    if let Some(input_event) = gamepads.input(&sdl, &event) {
                         input.process_event(&input_event, consumed || ui.open());
                     }
-                    refresh |= was_open != ui.open();
-                    if kind == SDL_EVENT_KEY_DOWN.0
-                        // SAFETY: key events carry a valid keyboard event.
-                        && !unsafe { event.key.repeat }
+                    if was_open != ui.open() {
+                        input.release();
+                        refresh = true;
+                    }
+                    if let Some(key) = event.key_down()
+                        && !key.repeat
                     {
-                        // SAFETY: key events carry valid fields.
-                        let scancode = unsafe { event.key.scancode };
-                        if !consumed && scancode == SDL_SCANCODE_ESCAPE {
-                            quit.store(true, Ordering::Relaxed);
+                        if !consumed && key.scancode == scancode::ESCAPE {
+                            quit = true;
                         }
-                        // SAFETY: a key event's modifier field is valid.
-                        let alt = unsafe { event.key.r#mod }.0 & SDL_KMOD_ALT.0 != 0;
-                        if scancode == SDL_SCANCODE_F11 || (scancode == SDL_SCANCODE_RETURN && alt)
+                        if key.scancode == scancode::F11
+                            || (key.scancode == scancode::RETURN && key.alt)
                         {
-                            // SAFETY: the window is live.
-                            let fullscreen = unsafe { SDL_GetWindowFlags(window.0) }.0
-                                & SDL_WINDOW_FULLSCREEN.0
-                                != 0;
-                            sdl_check(unsafe { SDL_SetWindowFullscreen(window.0, !fullscreen) })?;
+                            window.toggle_fullscreen()?;
                             input.release();
                             refresh = true;
                         }
                     }
-                    if kind == SDL_EVENT_WINDOW_EXPOSED.0
-                        || kind == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED.0
-                    {
-                        refresh = true;
-                    }
+                    refresh |= event.redraw();
                     #[cfg(feature = "gpu")]
-                    if motion_presentation
-                        && gpu.is_some()
-                        && (kind == SDL_EVENT_WINDOW_DISPLAY_CHANGED.0
-                            || kind == SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED.0)
-                    {
+                    if motion_presentation && event.display_changed() {
                         let hz = gpu.as_ref().map_or(0.0, |gpu| gpu.display_hz());
                         motion_present_period = if hz > 0.0 {
                             Duration::from_nanos((1e9 / hz) as u64)
@@ -2154,14 +1806,6 @@ fn run_windowed(
                         };
                         next_motion_present = Instant::now();
                     }
-                }
-                if ui.open() != menu_sent {
-                    menu_sent = ui.open();
-                    link_ref.post(if menu_sent {
-                        Command::Pause
-                    } else {
-                        Command::Resume
-                    });
                 }
                 for reply in link_ref.take_replies() {
                     ui_state.message = reply.message;
@@ -2173,16 +1817,17 @@ fn run_windowed(
                 let emulated_frame = link_ref.frame.load(Ordering::Relaxed);
                 if options.open_f1_frame != 0
                     && emulated_frame >= options.open_f1_frame
-                    && !ui.open()
+                    && !menu_opened
                 {
-                    ui.set_open(true);
+                    menu_opened = true;
+                    ui.set_open(true)?;
                 }
                 if options.chat_open_frame != 0
                     && !chat_opened
                     && emulated_frame >= options.chat_open_frame
                 {
                     chat_opened = true;
-                    ui.open_chat();
+                    ui.open_chat()?;
                 }
                 if options.chat_close_frame != 0
                     && !chat_closed
@@ -2197,7 +1842,17 @@ fn run_windowed(
                 } else {
                     "Solo".to_owned()
                 };
-                ui.draw(&ui_state);
+                ui.draw(&ui_state)?;
+                if ui.open() != menu_sent {
+                    menu_sent = ui.open();
+                    input.release();
+                    refresh = true;
+                    link_ref.post(if menu_sent {
+                        Command::Pause
+                    } else {
+                        Command::Resume
+                    });
+                }
                 for action in ui.take_actions() {
                     let applied = (|| -> Result<(), String> {
                         match action.kind {
@@ -2221,14 +1876,11 @@ fn run_windowed(
                                 });
                             }
                             UiActionKind::ApplySettings => {
-                                settings = FrontendSettings::from(ui.settings());
+                                settings.clone_from(ui.settings());
                                 input.configure(&settings);
                                 if let Some(stream) = audio.as_ref() {
-                                    sdl_check(unsafe {
-                                        SDL_SetAudioStreamGain(stream.0, settings.volume)
-                                    })?;
+                                    stream.set_gain(settings.volume)?;
                                 }
-                                video_filter = settings.filter.clone();
                                 #[cfg(feature = "gpu")]
                                 if backend == VideoBackend::Gpu
                                     && let Some(gpu) = gpu.as_mut()
@@ -2241,19 +1893,11 @@ fn run_windowed(
                                     )?;
                                     automatic_scale = scale_mode != VideoScaleMode::Fixed;
                                     if automatic_scale {
-                                        let mut width = 0;
-                                        let mut height = 0;
-                                        sdl_check(unsafe {
-                                            SDL_GetWindowSizeInPixels(
-                                                window.0,
-                                                &mut width,
-                                                &mut height,
-                                            )
-                                        })?;
+                                        let size = window.pixel_size()?;
                                         requested.scale = video_scale_for_window(
                                             scale_mode,
-                                            width.max(0) as u32,
-                                            height.max(0) as u32,
+                                            size.width,
+                                            size.height,
                                             video_options.border,
                                             portrait,
                                             &geometry,
@@ -2265,15 +1909,14 @@ fn run_windowed(
                                         scale_changes += 1;
                                     }
                                     gpu.set_scale_mode(scale_mode);
-                                    gpu.set_linear(video_filter == "linear");
-                                    video_interp = settings.interpolation.clone();
-                                    video_interp_fields = settings.interpolation_fields.clone();
-                                    let fields = parse_interpolation_fields(&video_interp_fields)
-                                        .ok_or_else(|| {
-                                        "Invalid interpolation fields".to_owned()
-                                    })?;
+                                    gpu.set_linear(settings.filter == "linear");
+                                    let fields =
+                                        parse_interpolation_fields(&settings.interpolation_fields)
+                                            .ok_or_else(|| {
+                                                "Invalid interpolation fields".to_owned()
+                                            })?;
                                     gpu.set_interpolation(
-                                        parse_interpolation_mode(&video_interp),
+                                        parse_interpolation_mode(&settings.interpolation),
                                         fields,
                                     )?;
                                     if settings.motion_interp != motion_presentation {
@@ -2296,52 +1939,43 @@ fn run_windowed(
                                         motion_capture_pending = true;
                                     }
                                 }
-                                #[cfg(not(feature = "gpu"))]
-                                if backend == VideoBackend::Gpu {
-                                    return Err("GPU video requires a GPU-enabled build".to_owned());
-                                }
-                                if backend == VideoBackend::Cpu
-                                    && let Some(texture) = texture.as_ref()
-                                {
-                                    sdl_check(unsafe {
-                                        SDL_SetTextureScaleMode(
-                                            texture.0,
-                                            texture_scale_mode(&video_filter),
-                                        )
-                                    })?;
+                                if let Some((_, texture)) = cpu.as_ref() {
+                                    texture.set_filter(settings.filter == "linear")?;
                                 }
                                 refresh = true;
                             }
                             UiActionKind::ApplyPostprocess => {
-                                #[allow(unused_mut)]
-                                let mut handled = false;
+                                #[cfg(not(feature = "gpu"))]
+                                return Err(
+                                    "Post-processing requires a GPU-enabled window".to_owned()
+                                );
                                 #[cfg(feature = "gpu")]
-                                if let Some(gpu) = gpu.as_mut() {
-                                    let preset = match settings.postprocess.as_str() {
+                                {
+                                    let gpu = gpu.as_mut().ok_or_else(|| {
+                                        "Post-processing requires a GPU-enabled window".to_owned()
+                                    })?;
+                                    let requested = ui.settings();
+                                    let preset = match requested.postprocess.as_str() {
                                         "off" => Postprocess::Off,
                                         "crt" => Postprocess::Crt,
                                         _ => Postprocess::User,
                                     };
-                                    gpu.set_postprocess(preset, &settings.user_shader)?;
-                                    ui_state.active_postprocess = settings.postprocess.clone();
+                                    gpu.set_postprocess(preset, &requested.user_shader)?;
+                                    ui_state
+                                        .active_postprocess
+                                        .clone_from(&requested.postprocess);
                                     ui_state.message = format!(
                                         "Post-processing applied: {}",
-                                        settings.postprocess
+                                        requested.postprocess
                                     );
                                     refresh = true;
-                                    handled = true;
-                                }
-                                if !handled {
-                                    return Err(
-                                        "Post-processing requires a GPU-enabled window".to_owned()
-                                    );
                                 }
                             }
                             UiActionKind::SavePreferences => {
                                 let mut error = String::new();
                                 if !crate::settings::save_frontend_settings(
                                     &config_path.to_string_lossy(),
-                                    &settings,
+                                    ui.settings(),
                                     &mut error,
                                 ) {
                                     return Err(error);
@@ -2366,7 +2000,7 @@ fn run_windowed(
                         ui_state.message = error;
                     }
                 }
-                if quit.load(Ordering::Relaxed) {
+                if quit {
                     break;
                 }
                 let draw_menu = ui.open() || ui.chat_visible();
@@ -2393,7 +2027,7 @@ fn run_windowed(
                             .max(Duration::from_nanos(1));
                         let _guard = link_ref
                             .cv
-                            .wait_timeout_while(state, wait, |state| state.done);
+                            .wait_timeout_while(state, wait, |state| !state.done);
                         next_motion_present += motion_present_period;
                         let now = Instant::now();
                         if next_motion_present <= now {
@@ -2424,7 +2058,7 @@ fn run_windowed(
                     && options.frames != 0
                     && link_ref.executed.load(Ordering::Relaxed) == options.frames;
                 #[cfg(feature = "gpu")]
-                if fresh && let (Some(gpu), Some(shot)) = (gpu.as_mut(), shot.as_ref()) {
+                if let (Some(gpu), Some(shot)) = (gpu.as_mut(), shot.as_ref()) {
                     if fresh && shot.epoch() != seen_epoch {
                         seen_epoch = shot.epoch();
                         gpu.reset_motion();
@@ -2458,6 +2092,7 @@ fn run_windowed(
                         || capture_final
                         || (motion_paced && surface_valid))
                 {
+                    let submitted;
                     let mut screenshot_path: Option<PathBuf> = None;
                     if screenshot_pending {
                         let base = config_dir
@@ -2479,24 +2114,36 @@ fn run_windowed(
                         }
                         screenshot_path = Some(path);
                     }
-                    #[cfg(feature = "gpu")]
-                    let gpu_present = gpu.is_some();
-                    #[cfg(not(feature = "gpu"))]
-                    let gpu_present = false;
-                    if gpu_present {
+                    if let Some((renderer, texture)) = cpu.as_ref() {
+                        if fresh || refresh || !surface_valid {
+                            texture.update(shot.pixels())?;
+                        }
+                        texture.draw(rotation)?;
+                        ui.render_cpu();
+                        if capture_final || screenshot_pending {
+                            let surface = renderer.read_surface()?;
+                            if capture_final {
+                                surface.save_bmp(&options.surface)?;
+                            }
+                            if let Some(path) = screenshot_path.as_ref() {
+                                surface.save_png(path)?;
+                            }
+                        }
+                        renderer.present()?;
+                        submitted = true;
+                    } else {
+                        #[cfg(not(feature = "gpu"))]
+                        unreachable!("SDL-only builds initialize a CPU renderer");
                         #[cfg(feature = "gpu")]
-                        if let Some(gpu) = gpu.as_mut() {
+                        {
+                            let gpu = gpu.as_mut().expect("GPU presentation owns a renderer");
                             if automatic_scale {
-                                let mut width = 0;
-                                let mut height = 0;
-                                sdl_check(unsafe {
-                                    SDL_GetWindowSizeInPixels(window.0, &mut width, &mut height)
-                                })?;
+                                let size = window.pixel_size()?;
+                                let width = size.width;
+                                let height = size.height;
                                 let now = Instant::now();
-                                if width != observed_pixel_width || height != observed_pixel_height
-                                {
-                                    observed_pixel_width = width;
-                                    observed_pixel_height = height;
+                                if width != observed_size.width || height != observed_size.height {
+                                    observed_size = size;
                                     if !scale_pending {
                                         scale_pending_since = now;
                                     }
@@ -2512,8 +2159,8 @@ fn run_windowed(
                                     scale_pending = false;
                                     let target = video_scale_for_window(
                                         scale_mode,
-                                        width.max(0) as u32,
-                                        height.max(0) as u32,
+                                        width,
+                                        height,
                                         video_options.border,
                                         portrait,
                                         &geometry,
@@ -2537,140 +2184,94 @@ fn run_windowed(
                                     );
                                 }
                             }
-                            // SAFETY: the UI outlives the callback and is only used on this thread.
-                            unsafe {
-                                gpu.set_overlay(
-                                    if draw_menu {
-                                        overlay_trampoline as *const () as usize
+                            let scene_guard = shot.scene().expect("GPU frame has a scene slot");
+                            let scene = scene_guard.get().expect("GPU scene storage is attached");
+                            let compare = options.compare_gpu && fresh && !motion_presentation;
+                            if compare {
+                                let width = video_options.width(&geometry);
+                                let height = video_options.height(&geometry);
+                                gpu_fdp_readback.resize((width * height) as usize, 0);
+                                let enhanced = scene.presents_enhanced_sprites();
+                                let request = RenderRequest {
+                                    sprites: if enhanced {
+                                        SpriteList::Canonical
                                     } else {
-                                        0
+                                        SpriteList::Presented
                                     },
-                                    (&mut ui as *mut FrontendUi) as usize,
-                                );
+                                    ..RenderRequest::default()
+                                };
+                                gpu.render(scene, &mut gpu_fdp_readback, &request)?;
+                                let fdp = &scene.native_pixels;
+                                if gpu_fdp_readback.len() != fdp.len() {
+                                    return Err("GPU/FDP comparison size mismatch".to_owned());
+                                }
+                                let mut mismatches = 0usize;
+                                let mut first = 0usize;
+                                for (index, &pixel) in fdp.iter().enumerate() {
+                                    if gpu_fdp_readback[index] != pixel {
+                                        if mismatches == 0 {
+                                            first = index;
+                                        }
+                                        mismatches += 1;
+                                    }
+                                }
+                                gpu_fdp_frames += 1;
+                                if mismatches != 0 {
+                                    return Err(format!(
+                                        "GPU vs FDP frame {}: {} pixel mismatches; first ({},{}) gpu=0x{:x} fdp=0x{:x}",
+                                        shot.frame(),
+                                        mismatches,
+                                        first % Geometry::NATIVE_WIDTH as usize,
+                                        first / Geometry::NATIVE_WIDTH as usize,
+                                        gpu_fdp_readback[first],
+                                        fdp[first],
+                                    ));
+                                }
                             }
-                            let scene_guard = shot.scene();
-                            let scene = scene_guard.as_ref().and_then(|guard| guard.get());
-                            if let Some(scene) = scene {
-                                if motion_presentation {
-                                    let start = shot.start().unwrap_or_else(Instant::now);
-                                    let timing = PresentTiming::Live {
-                                        elapsed_ns: start.elapsed().as_nanos() as i64,
-                                        period_ns: frame_time.as_nanos() as i64,
-                                    };
-                                    let wait = !(options.throttle
-                                        && !draw_menu
-                                        && !capture_final
-                                        && !screenshot_pending);
-                                    let capture = screenshot_path
-                                        .as_ref()
-                                        .map(|path| cstring(&path.to_string_lossy()))
-                                        .transpose()?;
-                                    let request = PresentRequest {
-                                        wait,
-                                        timing,
-                                        left_pane: GpuSurface::default(),
-                                        capture_path: capture
-                                            .as_ref()
-                                            .and_then(|path| path.to_str().ok()),
-                                    };
-                                    // SAFETY: the scene and window are live.
-                                    if unsafe { gpu.present(scene, &request)? } {
-                                        motion_presentations += 1;
-                                        motion_readout
-                                            .observe(gpu.last_motion(), motion_pair_pending);
-                                        motion_pair_pending = false;
-                                        let stats = *gpu.last_motion();
-                                        if stats.paired {
-                                            motion_min_alpha = motion_min_alpha.min(stats.alpha);
-                                            motion_max_alpha = motion_max_alpha.max(stats.alpha);
-                                            if stats.alpha > 0.0
-                                                && stats.alpha < 1.0
-                                                && stats.sprites
-                                                    + stats.playfield_rows
-                                                    + stats.text_rows
-                                                    > 0
-                                            {
-                                                motion_intermediates += 1;
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    if options.compare_gpu && fresh {
-                                        let width = video_options.width(&geometry);
-                                        let height = video_options.height(&geometry);
-                                        gpu_fdp_readback.clear();
-                                        gpu_fdp_readback.resize((width * height) as usize, 0);
-                                        let enhanced = scene.presents_enhanced_sprites();
-                                        let request = RenderRequest {
-                                            sprites: if enhanced {
-                                                SpriteList::Canonical
-                                            } else {
-                                                SpriteList::Presented
-                                            },
-                                            ..RenderRequest::default()
-                                        };
-                                        gpu.render(scene, &mut gpu_fdp_readback, &request)?;
-                                        let fdp = &scene.native_pixels;
-                                        if gpu_fdp_readback.len() != fdp.len() {
-                                            return Err(
-                                                "GPU/FDP comparison size mismatch".to_owned()
-                                            );
-                                        }
-                                        let mut mismatches = 0usize;
-                                        let mut first = 0usize;
-                                        for (index, &pixel) in fdp.iter().enumerate() {
-                                            if gpu_fdp_readback[index] != pixel {
-                                                if mismatches == 0 {
-                                                    first = index;
-                                                }
-                                                mismatches += 1;
-                                            }
-                                        }
-                                        gpu_fdp_frames += 1;
-                                        if mismatches != 0 {
-                                            return Err(format!(
-                                                "GPU vs FDP frame {}: {} pixel mismatches; first ({},{}) gpu=0x{:x} fdp=0x{:x}",
-                                                shot.frame(),
-                                                mismatches,
-                                                first % Geometry::NATIVE_WIDTH as usize,
-                                                first / Geometry::NATIVE_WIDTH as usize,
-                                                gpu_fdp_readback[first],
-                                                fdp[first],
-                                            ));
-                                        }
-                                        if !screenshot_pending {
-                                            let request = PresentRequest {
-                                                wait: true,
-                                                ..PresentRequest::default()
-                                            };
-                                            // SAFETY: the scene and window are live.
-                                            unsafe { gpu.present(scene, &request)? };
-                                        }
-                                    } else if !screenshot_pending {
-                                        let request = PresentRequest {
-                                            wait: capture_final || !options.throttle,
-                                            ..PresentRequest::default()
-                                        };
-                                        // SAFETY: the scene and window are live.
-                                        unsafe { gpu.present(scene, &request)? };
-                                    }
-                                    if screenshot_pending {
-                                        let capture = screenshot_path
-                                            .as_ref()
-                                            .map(|path| cstring(&path.to_string_lossy()))
-                                            .transpose()?;
-                                        let request = PresentRequest {
-                                            wait: true,
-                                            capture_path: capture
-                                                .as_ref()
-                                                .and_then(|path| path.to_str().ok()),
-                                            ..PresentRequest::default()
-                                        };
-                                        // SAFETY: the scene and window are live.
-                                        unsafe { gpu.present(scene, &request)? };
-                                    }
-                                    if capture_final {
-                                        gpu.save_surface(&options.surface.to_string_lossy())?;
+                            let timing = if motion_presentation {
+                                PresentTiming::Live {
+                                    frame_start: shot.start().unwrap_or_else(Instant::now),
+                                    period: frame_time,
+                                }
+                            } else {
+                                PresentTiming::Canonical
+                            };
+                            let capture =
+                                screenshot_path.as_ref().map(|path| path.to_string_lossy());
+                            let request = PresentRequest {
+                                wait: !options.throttle
+                                    || capture_final
+                                    || screenshot_pending
+                                    || compare
+                                    || (motion_presentation && draw_menu),
+                                timing,
+                                capture_path: capture.as_deref(),
+                                ..PresentRequest::default()
+                            };
+                            let mut overlay =
+                                |target: f3rt_video::gpu::OverlayTarget<'_>| ui.render_gpu(target);
+                            submitted = gpu.present(
+                                scene,
+                                &request,
+                                if draw_menu { Some(&mut overlay) } else { None },
+                            )?;
+                            if capture_final {
+                                gpu.save_surface(&options.surface.to_string_lossy())?;
+                            }
+                            if submitted && motion_presentation {
+                                motion_presentations += 1;
+                                let stats = gpu.last_motion();
+                                motion_readout.observe(stats, motion_pair_pending);
+                                motion_pair_pending = false;
+                                if stats.paired {
+                                    motion_min_alpha = motion_min_alpha.min(stats.alpha);
+                                    motion_max_alpha = motion_max_alpha.max(stats.alpha);
+                                    if stats.alpha > 0.0
+                                        && stats.alpha < 1.0
+                                        && stats.sprites + stats.playfield_rows + stats.text_rows
+                                            > 0
+                                    {
+                                        motion_intermediates += 1;
                                     }
                                 }
                             }
@@ -2680,80 +2281,12 @@ fn run_windowed(
                                 motion_readout.report(gpu);
                             }
                         }
-                    } else {
-                        let renderer = renderer
-                            .as_ref()
-                            .ok_or_else(|| "Missing CPU renderer".to_owned())?;
-                        let texture = texture
-                            .as_ref()
-                            .ok_or_else(|| "Missing CPU texture".to_owned())?;
-                        if fresh || refresh || !surface_valid {
-                            sdl_check(unsafe {
-                                SDL_UpdateTexture(
-                                    texture.0,
-                                    std::ptr::null(),
-                                    shot.pixels().as_ptr().cast(),
-                                    (frame_width * 4) as i32,
-                                )
-                            })?;
-                        }
-                        sdl_check(unsafe { SDL_RenderClear(renderer.0) })?;
-                        let rotated = SDL_FRect {
-                            x: (display_width as f32 - frame_width as f32) / 2.0,
-                            y: (display_height as f32 - frame_height as f32) / 2.0,
-                            w: frame_width as f32,
-                            h: frame_height as f32,
-                        };
-                        if rotation != 0 {
-                            sdl_check(unsafe {
-                                SDL_RenderTextureRotated(
-                                    renderer.0,
-                                    texture.0,
-                                    std::ptr::null(),
-                                    &rotated,
-                                    rotation as f64,
-                                    std::ptr::null(),
-                                    SDL_FLIP_NONE,
-                                )
-                            })?;
-                        } else {
-                            sdl_check(unsafe {
-                                SDL_RenderTexture(
-                                    renderer.0,
-                                    texture.0,
-                                    std::ptr::null(),
-                                    std::ptr::null(),
-                                )
-                            })?;
-                        }
-                        ui.render_cpu();
-                        if capture_final || screenshot_pending {
-                            // SAFETY: the renderer is live.
-                            let surface_ptr =
-                                unsafe { SDL_RenderReadPixels(renderer.0, std::ptr::null()) };
-                            if surface_ptr.is_null() {
-                                return Err(sdl_error_string());
-                            }
-                            let mut saved = true;
-                            if capture_final {
-                                let path = cstring(&options.surface.to_string_lossy())?;
-                                saved &= unsafe { SDL_SaveBMP(surface_ptr, path.as_ptr()) };
-                            }
-                            if let Some(path) = screenshot_path.as_ref() {
-                                let path = cstring(&path.to_string_lossy())?;
-                                saved &= unsafe { SDL_SavePNG(surface_ptr, path.as_ptr()) };
-                            }
-                            // SAFETY: produced by SDL_RenderReadPixels above.
-                            unsafe { SDL_DestroySurface(surface_ptr) };
-                            sdl_check(saved)?;
-                        }
-                        sdl_check(unsafe { SDL_RenderPresent(renderer.0) })?;
                     }
-                    surface_valid = true;
+                    surface_valid |= submitted;
                     if capture_final {
                         surface_saved = true;
                     }
-                    if let Some(path) = screenshot_path {
+                    if submitted && let Some(path) = screenshot_path {
                         ui_state.message = format!("Screenshot saved to {}", path.display());
                         println!("SCREENSHOT_SAVED {}", path.display());
                         screenshot_pending = false;
@@ -2768,16 +2301,21 @@ fn run_windowed(
             }
             Ok(())
         })();
-        link_ref.request_stop();
+        drop(stop);
         let joined = handle
             .join()
             .map_err(|_| "Emulation thread panicked".to_owned())?;
-        let (mut emulator, emulation_error) = joined;
+        let (emulator, emulation_error) = joined;
+        #[cfg(feature = "gpu")]
+        let mut emulator = emulator;
         loop_result?;
         if let Some(error) = emulation_error {
             return Err(error);
         }
-        emulator.gpu_fdp_frames = gpu_fdp_frames;
+        #[cfg(feature = "gpu")]
+        {
+            emulator.gpu_fdp_frames = gpu_fdp_frames;
+        }
         #[cfg(feature = "gpu")]
         if motion_presentation {
             emulator.motion_totals = Some(MotionTotals {
@@ -2799,7 +2337,7 @@ fn run_windowed(
     _host: &dyn FrontendHost,
     _options: &Options,
     _launch: Launch,
-    _setup: Setup,
+    _setup: Setup<'_>,
 ) -> Result<(), String> {
     Err("This build has no SDL support; use --headless".to_owned())
 }
@@ -2905,24 +2443,7 @@ pub fn run_frontend(host: &dyn FrontendHost, args: &[String]) -> Result<(), Stri
             .load_eeprom(&options.eeprom)
             .map_err(|error| format!("{}: {error}", options.eeprom.display()))?;
     }
-    let geometry = Geometry::from_video(&machine.roms.video);
-    let frame_width = options.video.width(&geometry);
-    let frame_height = options.video.height(&geometry);
-    let rotation = machine.roms.video.rotation;
-    let portrait = rotation == 90 || rotation == 270;
-    let display_width = if portrait { frame_height } else { frame_width };
-    let display_height = if portrait { frame_width } else { frame_height };
-    let setup = Setup {
-        machine,
-        oracle,
-        geometry,
-        frame_width,
-        frame_height,
-        display_width,
-        display_height,
-        rotation,
-        portrait,
-    };
+    let setup = Setup { machine, oracle };
     if options.headless {
         run_headless(host, &options, launch, setup)
     } else {
@@ -2973,7 +2494,7 @@ fn merge_preferences(
     value: &mut Options,
     mut settings: FrontendSettings,
     config_path: &Path,
-    settings_error: String,
+    _settings_error: String,
     backend: VideoBackend,
 ) -> Result<Launch, String> {
     if value.preferences & PREF_SCALE != 0 {
@@ -3105,7 +2626,7 @@ fn merge_preferences(
     if value.postprocess != "off" && backend != VideoBackend::Gpu {
         eprintln!("f3rt: post-processing requires a GPU-enabled window");
     }
-    let interpolation_fields =
+    let _interpolation_fields =
         parse_interpolation_fields(&value.video_interp_fields).ok_or_else(|| {
             "--video-interp-fields must be none, geometry, palette or geometry,palette".to_owned()
         })?;
@@ -3119,82 +2640,18 @@ fn merge_preferences(
     value.video = video;
     Ok(Launch {
         settings,
-        backend,
-        scale_mode,
-        automatic_scale,
-        interpolation_fields,
-        settings_error,
-        config_path: config_path.to_path_buf(),
         config_dir,
+        #[cfg(feature = "sdl")]
+        backend,
+        #[cfg(feature = "gpu")]
+        scale_mode,
+        #[cfg(feature = "sdl")]
+        interpolation_fields: _interpolation_fields,
+        #[cfg(feature = "sdl")]
+        settings_error: _settings_error,
+        #[cfg(feature = "sdl")]
+        config_path: config_path.to_path_buf(),
     })
-}
-
-#[cfg(feature = "sdl")]
-impl From<&FrontendSettings> for UiSettings {
-    fn from(settings: &FrontendSettings) -> UiSettings {
-        UiSettings {
-            video_scale: settings.video_scale.clone(),
-            border: settings.border,
-            filter: settings.filter.clone(),
-            interpolation: settings.interpolation.clone(),
-            interpolation_fields: settings.interpolation_fields.clone(),
-            postprocess: settings.postprocess.clone(),
-            user_shader: settings.user_shader.clone(),
-            volume: settings.volume,
-            fast_boot: settings.fast_boot,
-            boot_cache: settings.boot_cache,
-            motion_interp: settings.motion_interp,
-            profiles: std::array::from_fn(|player| UiProfile {
-                device_slot: settings.profiles[player].device_slot,
-                controls: std::array::from_fn(|control| {
-                    let binding = settings.profiles[player].controls[control];
-                    UiBindingInfo {
-                        key: sdl3_sys::everything::SDL_Scancode(binding.key),
-                        button: binding.button,
-                        axis: binding.axis,
-                        direction: binding.direction,
-                    }
-                }),
-            }),
-            netplay_server: settings.netplay_server.clone(),
-            netplay_name: settings.netplay_name.clone(),
-            netplay_delay: settings.netplay_delay,
-        }
-    }
-}
-
-#[cfg(feature = "sdl")]
-impl From<&UiSettings> for FrontendSettings {
-    fn from(settings: &UiSettings) -> FrontendSettings {
-        FrontendSettings {
-            video_scale: settings.video_scale.clone(),
-            border: settings.border,
-            filter: settings.filter.clone(),
-            interpolation: settings.interpolation.clone(),
-            interpolation_fields: settings.interpolation_fields.clone(),
-            postprocess: settings.postprocess.clone(),
-            user_shader: settings.user_shader.clone(),
-            volume: settings.volume,
-            fast_boot: settings.fast_boot,
-            boot_cache: settings.boot_cache,
-            motion_interp: settings.motion_interp,
-            profiles: std::array::from_fn(|player| crate::settings::InputProfile {
-                device_slot: settings.profiles[player].device_slot,
-                controls: std::array::from_fn(|control| {
-                    let binding = settings.profiles[player].controls[control];
-                    crate::settings::InputBinding {
-                        key: binding.key.0,
-                        button: binding.button,
-                        axis: binding.axis,
-                        direction: binding.direction,
-                    }
-                }),
-            }),
-            netplay_server: settings.netplay_server.clone(),
-            netplay_name: settings.netplay_name.clone(),
-            netplay_delay: settings.netplay_delay,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -3234,10 +2691,10 @@ mod tests {
             _gpu_backend: bool,
         ) {
         }
-        fn game_boot(&self) -> Option<GameBoot> {
+        fn game_boot(&self) -> Option<GameBoot<'_>> {
             None
         }
-        fn create_oracle(&self, _m: &Machine) -> Option<Box<dyn FrontendOracle + Send>> {
+        fn create_oracle(&self, _m: &Machine) -> Option<Box<dyn FrontendOracle + Send + '_>> {
             None
         }
     }
@@ -3405,32 +2862,5 @@ mod tests {
         assert_eq!(error, "--rom-dir required; --dump-every must be positive");
         let error = run_frontend(&MockHost, &args(&["--rom-dir", "x", "--headless"])).unwrap_err();
         assert_eq!(error, "Headless execution requires --frames");
-    }
-
-    #[cfg(feature = "sdl")]
-    #[test]
-    fn frontend_settings_and_ui_settings_round_trip() {
-        let mut settings = FrontendSettings {
-            video_scale: "auto".to_owned(),
-            border: 24,
-            filter: "linear".to_owned(),
-            interpolation: "fit".to_owned(),
-            interpolation_fields: "palette".to_owned(),
-            postprocess: "crt".to_owned(),
-            user_shader: "shader.metal".to_owned(),
-            volume: 0.42,
-            fast_boot: false,
-            boot_cache: true,
-            motion_interp: true,
-            netplay_server: "localhost:1234".to_owned(),
-            netplay_name: "P1".to_owned(),
-            netplay_delay: 5,
-            ..FrontendSettings::default()
-        };
-        settings.profiles[2].device_slot = 3;
-        settings.profiles[2].controls[4].key = 33;
-        let ui = UiSettings::from(&settings);
-        let back = FrontendSettings::from(&ui);
-        assert_eq!(settings, back);
     }
 }

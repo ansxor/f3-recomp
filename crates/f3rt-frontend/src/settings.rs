@@ -341,8 +341,10 @@ fn valid(settings: &FrontendSettings) -> bool {
     }
     if settings.netplay_server.is_empty()
         || settings.netplay_server.len() > 256
+        || settings.netplay_server.contains(['\r', '\n'])
         || settings.netplay_name.is_empty()
         || settings.netplay_name.len() > 24
+        || settings.netplay_name.contains(['\r', '\n'])
         || !(1..=8).contains(&settings.netplay_delay)
     {
         return false;

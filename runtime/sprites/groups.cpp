@@ -1,5 +1,6 @@
 #include "sprites/groups.hpp"
 #include "f3rt/machine.hpp"
+#include "rust/cxx.h"
 #include <ostream>
 #include <vector>
 
