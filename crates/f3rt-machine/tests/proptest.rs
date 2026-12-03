@@ -504,7 +504,7 @@ fn arb_block_table() -> impl Strategy<Value = Vec<(u32, u32)>> {
 }
 
 fn register_blocks(m: &mut Machine, blocks: &[F3Block]) -> bool {
-    let cpu = m.cpu_ptr();
+    let cpu = f3rt_machine::cpu_abi::cpu_ptr(m);
     // SAFETY: `blocks` is readable for its length and `cpu` belongs to this machine.
     unsafe { register_blocks_c(cpu, blocks.as_ptr(), blocks.len()) != 0 }
 }
@@ -578,7 +578,7 @@ proptest! {
                     "invalid table must be rejected"
                 );
             }
-            let cpu = m.cpu_ptr();
+            let cpu = f3rt_machine::cpu_abi::cpu_ptr(m);
             // SAFETY: a null table with a nonzero count is rejected before any dereference.
             assert_eq!(unsafe { register_blocks_c(cpu, std::ptr::null(), 1) }, 0);
             assert_eq!(
