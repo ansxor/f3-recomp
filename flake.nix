@@ -27,48 +27,6 @@
             "sha256-C7KepsbRlBMIIV2w7O3wZpzjgtdzgIo/c+dYGpucOi0=" { fetchSubmodules = true; };
         };
 
-      # tmattio/ocaml-mcp (MCP client/server SDK) and its jsonschema dependency are not in nixpkgs.
-      ocamlMcp = pkgs:
-        let
-          o = pkgs.ocamlPackages;
-          jsonschema = o.buildDunePackage {
-            pname = "jsonschema";
-            version = "0.1.0+git7cc8b36";
-            src = pkgs.fetchFromGitHub {
-              owner = "tmattio"; repo = "ocaml-jsonschema";
-              rev = "7cc8b365596295d9ac9eb68d78bb274bf3074c7c";
-              hash = "sha256-yeOAxN+dC4jFNyFPut/xjfLM8d4Eh3CknrbkpJUnWL4=";
-            };
-            propagatedBuildInputs = with o; [ re yojson ppx_deriving_yojson base64 uri ];
-            doCheck = false;
-          };
-          src = pkgs.fetchFromGitHub {
-            owner = "tmattio"; repo = "ocaml-mcp";
-            rev = "49ee348859d8167efb23dfad714250e92177d564";
-            hash = "sha256-tStg0hme5yLcg1IPVBvNZ+qUI86REg3OvqEdy2GZlRQ=";
-          };
-          # jsonrpc >= 1.25 and yojson 3 dropped the `Tuple/`Variant JSON cases the upstream converters match on;
-          # optional capability and request fields get [@default None] (mcp-cpp omits listChanged, isError and
-          # arguments); and the 1 MB stdio line limit is lifted (screenshots and sprite RAM are one JSON line).
-          patches = [ ./nix/ocaml-mcp-compat.patch ];
-          # Libraries: mcp, mcp.sdk (package mcp) and mcp-eio, mcp-eio.sdk (package mcp-eio).
-          mcp = o.buildDunePackage {
-            pname = "mcp";
-            version = "0.1.0+git49ee348";
-            inherit src patches;
-            propagatedBuildInputs = [ jsonschema ] ++ (with o; [ logs jsonrpc yojson ppx_deriving_yojson re base64 ]);
-            doCheck = false;
-          };
-          mcp-eio = o.buildDunePackage {
-            pname = "mcp-eio";
-            version = "0.1.0+git49ee348";
-            inherit src patches;
-            propagatedBuildInputs = [ mcp jsonschema ]
-              ++ (with o; [ eio eio_main logs jsonrpc yojson ppx_deriving_yojson http cohttp cohttp-eio uri cstruct ]);
-            doCheck = false;
-          };
-        in [ jsonschema mcp mcp-eio ];
-
       toolchain = pkgs: rec {
         python = pkgs.python3.withPackages (ps: [ ps.capstone ps.pytest ]); # pyproject pins capstone==5.0.9
 
@@ -89,21 +47,7 @@
 
         libs = [ pkgs.sdl3 pkgs.zlib pkgs.gtest pkgs.nlohmann_json ];
 
-        # The OCaml recompiler (recomp/), which CMake builds with dune at configure time.
-        ocamlLibs = (with pkgs.ocamlPackages; [
-          findlib cmdliner alcotest otoml checkseum digestif qcheck qcheck-alcotest eio_main yojson
-        ]) ++ ocamlMcp pkgs;
-        ocaml = [ pkgs.ocaml pkgs.dune_3 ] ++ ocamlLibs;
-        # findlib's setup hook only runs in mkShell, so helpers export this themselves.
-        ocamlpath =
-          let
-            roots = ocamlLibs;
-            closure = builtins.genericClosure {
-              startSet = map (p: { key = p.outPath; pkg = p; }) roots;
-              operator = item: map (p: { key = p.outPath; pkg = p; })
-                (builtins.filter (p: p ? outPath) (item.pkg.propagatedBuildInputs or [ ]));
-            };
-          in pkgs.lib.makeSearchPath "lib/ocaml/${pkgs.ocaml.version}/site-lib" (map (i: i.pkg) closure);
+        # The Rust recompiler (recomp/, package f3recomp), which CMake builds with Cargo at configure time.
         tools = [ pkgs.cmake pkgs.ninja pkgs.pkg-config pkgs.glslang pkgs.spirv-cross pkgs.git pkgs.cargo pkgs.rustc ];
       };
 
@@ -124,7 +68,6 @@
         [ -d "$rom_dir" ] || { echo "error: ROM directory $rom_dir does not exist" >&2; exit 1; }
         rom_dir=$(realpath "$rom_dir")
         build_dir=''${BUILD_DIR:-build/$game}
-        export OCAMLPATH=${(toolchain pkgs).ocamlpath}''${OCAMLPATH:+:$OCAMLPATH}
 
         configure() {
           cmake -S . -B "$build_dir" -G Ninja \
@@ -140,7 +83,7 @@
         let tc = toolchain pkgs; in
         pkgs.writeShellApplication {
           name = "f3-compile";
-          runtimeInputs = [ tc.uv tc.python pkgs.stdenv.cc ] ++ tc.tools ++ tc.ocaml;
+          runtimeInputs = [ tc.uv tc.python pkgs.stdenv.cc ] ++ tc.tools;
           text = ''
             usage() {
               echo "usage: f3-compile GAME [ROM_DIR] [-- extra cmake configure args]" >&2
@@ -161,7 +104,7 @@
         let tc = toolchain pkgs; in
         pkgs.writeShellApplication {
           name = "f3-compdb";
-          runtimeInputs = [ tc.uv tc.python pkgs.stdenv.cc ] ++ tc.tools ++ tc.ocaml;
+          runtimeInputs = [ tc.uv tc.python pkgs.stdenv.cc ] ++ tc.tools;
           text = ''
             # usage: f3-compdb [GAME=landmakrj] [ROM_DIR=roms/GAME] [-- extra cmake configure args]
             # Configures $BUILD_DIR (default build/GAME) when it has no compile_commands.json or
@@ -177,16 +120,18 @@
           '';
         };
 
-      # The OCaml recompiler as a standalone executable, for the MCP server (CMake builds its own copy with dune).
+      # The Rust recompiler as a standalone executable, for the MCP server (CMake builds its own copy with Cargo).
       f3recomp = pkgs:
-        pkgs.ocamlPackages.buildDunePackage {
+        pkgs.rustPlatform.buildRustPackage {
           pname = "f3recomp";
           version = "0.1.0";
-          src = lib.cleanSourceWith {
-            src = ./recomp;
-            filter = path: _type: builtins.baseNameOf path != "_build";
+          src = pkgs.lib.cleanSourceWith {
+            src = ./.;
+            filter = path: _type: !(builtins.elem (builtins.baseNameOf path)
+              [ "target" "build" "result" "_build" ".git" "roms" ".venv" ".direnv" ".cache" ]);
           };
-          buildInputs = with pkgs.ocamlPackages; [ cmdliner otoml checkseum digestif eio_main yojson ] ++ ocamlMcp pkgs;
+          cargoLock.lockFile = ./Cargo.lock;
+          cargoBuildFlags = [ "-p" "f3recomp" ];
           doCheck = false;
         };
 
@@ -225,9 +170,7 @@
             let tc = toolchain pkgs; in
             {
               default = pkgs.mkShell {
-                packages = [ tc.uv tc.python pkgs.clippy pkgs.rustfmt pkgs.clang-tools ] ++ tc.tools ++ tc.libs
-                  # The OCaml recompiler (recomp/, built with dune).
-                  ++ tc.ocaml;
+                packages = [ tc.uv tc.python pkgs.clippy pkgs.rustfmt pkgs.clang-tools ] ++ tc.tools ++ tc.libs;
                 env.RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
                 shellHook = ''
                   export CMAKE_PREFIX_PATH=${pkgs.lib.makeSearchPath "" (map pkgs.lib.getDev tc.libs)}

@@ -53,11 +53,12 @@ class SupportedCase:
     entries: list[tuple[int, list[str]]]
 
 
-def _ocaml_lowerer():
+def _f3recomp_lowerer():
     root = Path(__file__).resolve().parents[2]
-    executable = shutil.which("f3recomp") or root / "recomp/_build/default/bin/main.exe"
-    if not Path(executable).is_file():
-        raise FileNotFoundError("f3recomp not found on PATH or in recomp/_build. Run dune build --root recomp.")
+    candidates = [shutil.which("f3recomp"), root / "target/debug/f3recomp", root / "target/release/f3recomp"]
+    executable = next((c for c in candidates if c and Path(c).is_file()), None)
+    if executable is None:
+        raise FileNotFoundError("f3recomp not found on PATH or in target/. Run cargo build -p f3recomp.")
 
     def lower(part):
         result = subprocess.run(
@@ -98,7 +99,7 @@ def run_differential(
     # 2. Initialize Capstone
     md = _get_capstone_disassembler()
 
-    lower_ocaml = _ocaml_lowerer()
+    lower_f3recomp = _f3recomp_lowerer()
 
     # 4. Generate test cases
     raw_cases: list[RawTestCase] = []
@@ -152,7 +153,7 @@ def run_differential(
         statements = []
         reason = None
         for part in selected:
-            lines, reason = lower_ocaml(part)
+            lines, reason = lower_f3recomp(part)
             if lines is None:
                 statements = None
                 break

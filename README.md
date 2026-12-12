@@ -26,9 +26,8 @@ Otherwise, alternative build steps are included below.
 
 - CMake 3.24+
 - Ninja, C11/C++20 compiler
-- Rust (cargo, rustc; edition 2024). Corrosion uses a matching `cxxbridge` on `PATH` or builds the version resolved by Cargo.
+- Rust (cargo, rustc; edition 2024), for the runtime crates and the `f3recomp` recompiler in `recomp/` (CMake builds it with Cargo at configure time if `f3recomp` is not on `PATH`, or set `F3_RECOMP_EXECUTABLE`). Corrosion uses a matching `cxxbridge` on `PATH` or builds the version resolved by Cargo.
 - Git
-- OCaml 5, Dune, and the recompiler libraries, available through `nix develop`.
 - `uv` and Python 3.11+ for shader compilation and the Python tools. The Python tools install Capstone through `uv`.
 
 ### Build steps

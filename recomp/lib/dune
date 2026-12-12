@@ -1,5 +1,0 @@
-(include_subdirs unqualified)
-
-(library
- (name f3recomp)
- (libraries otoml checkseum.ocaml digestif.ocaml unix))

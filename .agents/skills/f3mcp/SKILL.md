@@ -16,7 +16,7 @@ overrides).
 
 ```sh
 nix run .#f3-mcp                      # packaged server (same as `nix run .#mcp`)
-nix develop -c dune build --root recomp && recomp/_build/default/bin/main.exe mcp   # from a checkout
+nix develop -c cargo build -p f3recomp && target/debug/f3recomp mcp   # from a checkout
 f3recomp mcp --game landmakrj         # also list the rt_* runtime tools from the start (see below)
 ```
 
@@ -126,4 +126,4 @@ failed `rt_load_state` (corrupt, wrong size, bad header) leaves the machine unch
 - Report each finding with address, the call, and the output that proves it.
 - File keepers per `skill://re-wiki`; the evidence is the exact calls and their output.
 - Tool problems go in the report: exact call, expected, actual. Regressions:
-  `nix develop -c dune test --root recomp --force test/api` (MCP end-to-end tests).
+  `nix develop -c cargo test -p f3recomp --test mcp` (MCP end-to-end tests).

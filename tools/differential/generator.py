@@ -924,7 +924,7 @@ def generate_boundary_cases() -> list[RawTestCase]:
 
 
 def generate_semantic_core_cases(start_id: int) -> list[RawTestCase]:
-    """Exercise OCaml entry boundaries and sequences absent from the shared corpus."""
+    """Exercise f3recomp entry boundaries and sequences absent from the shared corpus."""
     cases = []
 
     def add(name, code, *, sr=0x201F, d0=0, memory=(), count=1):

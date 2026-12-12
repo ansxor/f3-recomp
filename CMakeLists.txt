@@ -373,25 +373,20 @@ if(BUILD_TESTING)
         target_link_libraries(f3rt-test-sprites PRIVATE f3_recompiled)
     endif()
 
-    # MCP tests (f3recomp mcp, f3rt-tool mcp and the bridge between them). The OCaml test executable is
-    # built by dune at configure time, next to f3recomp. f3-mcp-smoke is ROM-free (protocol, tool list,
+    # MCP tests (f3recomp mcp, f3rt-tool mcp and the bridge between them) run as the Rust `mcp`
+    # integration test of the f3recomp package. f3-mcp-smoke is ROM-free (protocol, tool list,
     # pre-init errors, bad init, fixture-game bridge errors) and runs wherever f3rt-tool is built;
     # F3RT_REQUIRE_TOOL makes a missing binary a failure instead of a skip. f3-mcp-e2e runs every case,
     # including the ones that boot the game, and needs F3_ROM_DIR.
-    if(F3_RECOMP_COMMAND)
-        get_filename_component(_recomp_exe_dir "${F3_RECOMP_COMMAND}" DIRECTORY)
-        get_filename_component(_mcp_test_dir "${_recomp_exe_dir}/../test/api" ABSOLUTE)
-        if(EXISTS "${_mcp_test_dir}/mcp_test.exe")
-            add_test(NAME f3-mcp-smoke COMMAND "${_mcp_test_dir}/mcp_test.exe" test "^(f3recomp|smoke)$"
-                WORKING_DIRECTORY "${_mcp_test_dir}")
-            set_tests_properties(f3-mcp-smoke PROPERTIES
-                ENVIRONMENT "F3RT_TOOL=$<TARGET_FILE:f3rt-tool>;F3RT_REQUIRE_TOOL=1;F3RT_ROM_DIR=;F3RT_TEST_GAME=${F3_GAME}")
-            if(F3_ROM_DIR)
-                add_test(NAME f3-mcp-e2e COMMAND "${_mcp_test_dir}/mcp_test.exe" WORKING_DIRECTORY "${_mcp_test_dir}")
-                set_tests_properties(f3-mcp-e2e PROPERTIES
-                    ENVIRONMENT "F3RT_TOOL=$<TARGET_FILE:f3rt-tool>;F3RT_ROM_DIR=${F3_ROM_DIR};F3RT_TEST_GAME=${F3_GAME}")
-            endif()
-        endif()
+    add_test(NAME f3-mcp-smoke COMMAND cargo test --locked -p f3recomp --test mcp -- f3recomp_ smoke_
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    set_tests_properties(f3-mcp-smoke PROPERTIES
+        ENVIRONMENT "F3RT_TOOL=$<TARGET_FILE:f3rt-tool>;F3RT_REQUIRE_TOOL=1;F3RT_ROM_DIR=;F3RT_TEST_GAME=${F3_GAME}")
+    if(F3_ROM_DIR)
+        add_test(NAME f3-mcp-e2e COMMAND cargo test --locked -p f3recomp --test mcp
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+        set_tests_properties(f3-mcp-e2e PROPERTIES
+            ENVIRONMENT "F3RT_TOOL=$<TARGET_FILE:f3rt-tool>;F3RT_ROM_DIR=${F3_ROM_DIR};F3RT_TEST_GAME=${F3_GAME}")
     endif()
 
     if(F3_ROM_DIR)

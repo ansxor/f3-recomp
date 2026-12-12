@@ -1,0 +1,27 @@
+[package]
+name = "f3recomp"
+version = "0.1.0"
+edition = "2024"
+description = "Taito F3 68EC020 static recompiler: discovery, analysis, C emission, CLI and MCP server"
+
+[lib]
+name = "f3recomp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "f3recomp"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+toml = { version = "1", features = ["preserve_order"] }
+clap = { version = "4", features = ["derive"] }
+crc32fast = "1"
+sha1 = "0.10"
+sha2 = "0.10"
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+proptest = { version = "1", default-features = false, features = ["std"] }

@@ -72,4 +72,4 @@ The same 25-frame, 1,856,000-pixel check was re-run as a gate for each applied R
   and not the game. ^[raw/tests/landmakrj-mame-attract-capture-parity.md]
 - Everything in the raw record is secondhand: the captures and command output lived under ignored `build/`
   and are not stored in `raw/`, so the numbers cannot be re-derived from the wiki. The capture script (`tools/mame/run_capture.sh`)
-  was retired after the OCaml cutover; reproducing needs a fresh MAME capture setup.
+  was retired after the recompiler cutover; reproducing needs a fresh MAME capture setup.

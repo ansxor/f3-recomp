@@ -28,38 +28,54 @@ if(F3_RECOMP_EXECUTABLE)
 else()
     find_program(F3_RECOMP_COMMAND NAMES f3recomp NO_CACHE)
     if(NOT F3_RECOMP_COMMAND)
-        find_program(F3_DUNE_EXECUTABLE NAMES dune NO_CACHE)
-        if(NOT F3_DUNE_EXECUTABLE)
-            message(FATAL_ERROR "f3recomp and dune were not found. Run cmake inside nix develop or set F3_RECOMP_EXECUTABLE.")
+        find_program(F3_CARGO_EXECUTABLE NAMES cargo NO_CACHE)
+        if(NOT F3_CARGO_EXECUTABLE)
+            message(FATAL_ERROR "f3recomp and cargo were not found. Run cmake inside nix develop or set F3_RECOMP_EXECUTABLE.")
         endif()
 
         set(_recomp_dir "${CMAKE_CURRENT_SOURCE_DIR}/recomp")
-        # Watch project inputs without descending into Dune's _build directory.
-        file(GLOB _recomp_root_sources LIST_DIRECTORIES false CONFIGURE_DEPENDS "${_recomp_dir}/*")
-        file(GLOB_RECURSE _recomp_sources LIST_DIRECTORIES false CONFIGURE_DEPENDS
-            "${_recomp_dir}/bin/*"
-            "${_recomp_dir}/lib/*"
-            "${_recomp_dir}/test/*"
-        )
-        list(APPEND _recomp_sources ${_recomp_root_sources})
+        # Watch only compiler inputs: f3recomp Rust sources and the manifests/lockfile
+        # that determine the build (not tests or build outputs).
+        file(GLOB_RECURSE _recomp_sources LIST_DIRECTORIES false CONFIGURE_DEPENDS "${_recomp_dir}/src/*.rs")
+        list(APPEND _recomp_sources
+            "${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Cargo.lock"
+            "${_recomp_dir}/Cargo.toml")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_recomp_sources})
-        # Dune can reuse a byte-identical executable when a source is touched.
+        # Cargo can reuse a byte-identical executable when a source is touched.
         # Track source mtimes as well so a touch still reruns generation.
         foreach(_source IN LISTS _recomp_sources)
             file(TIMESTAMP "${_source}" _mtime "%s.%f" UTC)
             list(APPEND F3_RECOMP_SOURCE_TIMESTAMPS "${_source}:${_mtime}")
         endforeach()
 
-        # All game build trees share Dune's source-tree build directory.
-        set(_recomp_lock "${_recomp_dir}/_build/cmake-dune.lock")
-        file(LOCK "${_recomp_lock}" GUARD PROCESS)
+        if(CMAKE_BUILD_TYPE STREQUAL "Release")
+            set(_f3recomp_profile release)
+            set(_f3recomp_cargo_args --release)
+        else()
+            set(_f3recomp_profile debug)
+            set(_f3recomp_cargo_args)
+        endif()
+        if(DEFINED ENV{CARGO_TARGET_DIR})
+            set(_cargo_target_dir "$ENV{CARGO_TARGET_DIR}")
+        else()
+            set(_cargo_target_dir "${CMAKE_CURRENT_SOURCE_DIR}/target")
+        endif()
+        get_filename_component(_cargo_target_dir "${_cargo_target_dir}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+
+        # f3recomp runs at configure time on the build host, so build it for the host (no
+        # --target), even when cross-compiling the game. Pass --target-dir explicitly so
+        # the executable path below matches regardless of Cargo config; Cargo serializes
+        # builds sharing the target directory with its own lock.
         execute_process(
-            COMMAND "${F3_DUNE_EXECUTABLE}" build --root "${_recomp_dir}"
+            COMMAND "${F3_CARGO_EXECUTABLE}" build --locked -p f3recomp --target-dir "${_cargo_target_dir}" --manifest-path "${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml" ${_f3recomp_cargo_args}
             WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
             COMMAND_ERROR_IS_FATAL ANY
         )
-        file(LOCK "${_recomp_lock}" RELEASE)
-        set(F3_RECOMP_COMMAND "${_recomp_dir}/_build/default/bin/main.exe")
+        set(F3_RECOMP_COMMAND "${_cargo_target_dir}/${_f3recomp_profile}/f3recomp")
+        if(CMAKE_HOST_WIN32)
+            string(APPEND F3_RECOMP_COMMAND ".exe")
+        endif()
     endif()
 endif()
 
@@ -162,7 +178,7 @@ f3_run_generator(
     COMMAND sprite-units ${F3_COMPILE_SPRITE_UNITS_ARGS}
 )
 
-option(F3_RECOMP_ALLOW_UNPROVEN_IRQ "Temporarily allow unproven OCaml interrupt handlers" OFF)
+option(F3_RECOMP_ALLOW_UNPROVEN_IRQ "Temporarily allow unproven interrupt handlers" OFF)
 option(F3_PROFILE_INSTRUMENT "Record every generated main/sound entry with --profile-out" OFF)
 if(F3_PROFILE_INSTRUMENT AND NOT F3_ROM_DIR)
     message(FATAL_ERROR "F3_PROFILE_INSTRUMENT requires F3_ROM_DIR to regenerate instrumentable main/sound entries")

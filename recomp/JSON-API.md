@@ -10,8 +10,8 @@ Conventions:
 - Addresses are JSON integers (`0x400` is `1024`). Hit counts are integers (saturated at
   `2^63 - 1`). Hex byte strings are lowercase, two digits per byte, no separators.
 - On the command line addresses are hexadecimal with an optional `0x` or `$` prefix. In `mcp`
-  an address parameter may be an integer or such a string. `lower --pc` keeps `Arg.int` syntax
-  (decimal, or `0x` hex).
+  an address parameter may be an integer or such a string. `lower --pc` accepts a decimal
+  integer, or a hexadecimal integer with a `0x` prefix.
 - Every query takes `--config FILE --rom-dir DIR` (`config` and `rom_dir`), except `disasm` and
   `lower` with `--hex`, and `profile-merge`. Errors print one line on stderr and exit 1.
 - `--profile-tiers FILE` and `--profile-slim FILE` (`profile_tiers`, `profile_slim`; mutually
