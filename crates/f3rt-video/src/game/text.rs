@@ -21,8 +21,8 @@ pub struct GameText {
     glyph_ram: [u8; TEXTRAM_GLYPH_SIZE],
     pivot_ram: [u8; PIVOT_RAM_SIZE],
     scroll_y: u16,
-    /// bit r: text row r has a nonzero tile code.
-    row_used: u64,
+    /// Bit r: text row r has a nonzero tile code. Direct map edits invalidate the mask.
+    row_used: Option<u64>,
     shadow_map: RamShadow<{ TEXTRAM_TILES * 2 }>,
     shadow_glyphs: RamShadow<TEXTRAM_GLYPH_SIZE>,
     shadow_pivot: RamShadow<PIVOT_RAM_SIZE>,
@@ -36,7 +36,7 @@ impl GameText {
             glyph_ram: [0; TEXTRAM_GLYPH_SIZE],
             pivot_ram: [0; PIVOT_RAM_SIZE],
             scroll_y: 0,
-            row_used: 0,
+            row_used: Some(0),
             shadow_map: RamShadow::new(),
             shadow_glyphs: RamShadow::new(),
             shadow_pivot: RamShadow::new(),
@@ -51,7 +51,7 @@ impl GameText {
         self.glyph_ram.fill(0);
         self.pivot_ram.fill(0);
         self.scroll_y = 0;
-        self.row_used = 0;
+        self.row_used = Some(0);
         self.touch();
     }
 
@@ -69,7 +69,7 @@ impl GameText {
             .expect("8 KiB glyph RAM");
         let glyphs_changed = self.shadow_glyphs.changed(glyph_span);
         if map_changed {
-            self.row_used = 0;
+            let mut used = 0;
             for (i, (word, raw)) in self
                 .map
                 .iter_mut()
@@ -78,9 +78,10 @@ impl GameText {
             {
                 *word = u16::from_be_bytes(*raw);
                 if *word & 0xff != 0 {
-                    self.row_used |= 1u64 << (i >> 6);
+                    used |= 1u64 << (i >> 6);
                 }
             }
+            self.row_used = Some(used);
         }
         if glyphs_changed {
             self.glyph_ram.copy_from_slice(glyph_span);
@@ -156,7 +157,11 @@ impl GameText {
     /// Hardware row-usage cull (FDP `textram_row_usage`): a text row whose 64 tile codes are all
     /// zero is not drawn at all, even when attributes select visible pens.
     pub fn row_used(&self, y: u32) -> bool {
-        (self.row_used >> ((y >> 3) & 63)) & 1 != 0
+        let row = ((y >> 3) & 63) as usize;
+        match self.row_used {
+            Some(mask) => mask & (1 << row) != 0,
+            None => self.map[row * 64..][..64].iter().any(|word| word & 0xff != 0),
+        }
     }
 
     pub fn map(&self) -> &[u16; TEXTRAM_TILES] {
@@ -165,6 +170,7 @@ impl GameText {
 
     pub fn map_mut(&mut self) -> &mut [u16; TEXTRAM_TILES] {
         self.touch();
+        self.row_used = None;
         &mut self.map
     }
 
