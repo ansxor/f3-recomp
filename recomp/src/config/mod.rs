@@ -718,8 +718,8 @@ fn read_emit_units(video: &Table) -> Result<Vec<EmitUnit>> {
             }
             let reg = table.required("unit", unit_register)?;
             let size = table.default("size", int, 0)?;
-            if size < 0 {
-                fail!(where = &where_, "size must be a non-negative integer");
+            if u32::try_from(size).is_err() {
+                fail!(where = &where_, "size must be a non-negative integer that fits in 32 bits");
             }
             units.push(EmitUnit {
                 id: id as i64,

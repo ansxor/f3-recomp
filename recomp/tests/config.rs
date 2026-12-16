@@ -447,6 +447,18 @@ fn sprite_digest_parity_and_sensitivity() {
 }
 
 #[test]
+fn sprite_size_fits_generated_unit() {
+    let rows = unit_record(&[("size", "0xffff_ffff")]);
+    compile_header(
+        &units_of(&rows).render(),
+        "#include \"sprite_units.hpp\"\nstatic_assert(f3rt::sprite_units::objects.size == 0xffffffffu);\n",
+        true,
+    );
+    let rows = unit_record(&[("size", "0x1_0000_0000")]);
+    assert_config_rejected(&fixture_with(&rows), "fits in 32 bits");
+}
+
+#[test]
 fn sprite_empty_headers() {
     let units = units_of("");
     assert!(units.is_empty(), "no configured units");
