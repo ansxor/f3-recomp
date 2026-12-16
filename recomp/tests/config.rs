@@ -207,9 +207,15 @@ fn in_rom_addresses_must_not_wrap_to_zero() {
 fn discovery_keeps_last_aligned_pc_and_ignores_out_of_rom_addresses() {
     let source = fixture(&[
         ("rom_size", "0x1_0000_0000"),
-        ("extra", "[discovery]\nentry_points = [0xffff_fffe, 0x1_0000_0000]"),
+        (
+            "extra",
+            "[discovery]\nentry_points = [0xffff_fffe, 0x1_0000_0000]",
+        ),
     ]);
-    assert_eq!(parse(&source).unwrap().discovery.entry_points, [0xffff_fffe]);
+    assert_eq!(
+        parse(&source).unwrap().discovery.entry_points,
+        [0xffff_fffe]
+    );
 }
 
 fn spec(start: u32, stop: u32, fill: u8) -> Exclusion {

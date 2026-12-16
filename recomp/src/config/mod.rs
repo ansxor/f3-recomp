@@ -495,11 +495,11 @@ fn read_discovery(root: &Table, rom_size: i64, exclusions: &[Exclusion]) -> Resu
         }
         Ok(pcs)
     };
-    let entry_points = table.default("entry_points", &addresses, Vec::new())?;
+    let entry_points = table.default("entry_points", addresses, Vec::new())?;
     let read_jump_table = |where_: &str, value: &Value| -> Result<JumpTableSpec> {
         let table = Table::create(where_, value)?;
         let address_value = table.required("address", aligned_address)?;
-        let targets = table.default("targets", &addresses, Vec::new())?;
+        let targets = table.default("targets", addresses, Vec::new())?;
         let pointers = match table.optional("table", address)? {
             Some(address) => {
                 let count = table.required("count", self::address)?;
