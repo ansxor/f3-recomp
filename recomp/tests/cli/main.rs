@@ -678,6 +678,25 @@ fn inspect_options() {
 }
 
 #[test]
+fn inspect_saturates_routine_hits() {
+    let fx = Fixture::new();
+    let profile = fx.file("max.profile");
+    let mut text = fx.profile_text(&[(0x426, 1)]);
+    text.push_str(&format!(
+        "hit main {:08x} 00000420 {}\n",
+        fx.crc(),
+        u64::MAX
+    ));
+    write_file(&profile, text);
+    let report = fx.json(
+        &["inspect"],
+        &["--json", "--profile-tiers", &path_str(&profile)],
+    );
+    let leaf = routine(&report, 0x420);
+    assert_eq!(int(field("hits", leaf)), i64::MAX);
+}
+
+#[test]
 fn inspect_text() {
     let fx = Fixture::new();
     let out = fx.succeed(&["inspect"], &[]);
