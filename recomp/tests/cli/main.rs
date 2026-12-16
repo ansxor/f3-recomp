@@ -804,6 +804,20 @@ fn xref_roles() {
 }
 
 #[test]
+fn xref_matches_each_byte_across_work_ram_mirrors() {
+    let fx = Fixture::new();
+    assert_eq!(
+        pcs(&xref(&fx, "41ffff-430010")),
+        [0x400, 0x412, 0x420, 0x426]
+    );
+    // The word at $10(A5) spans $41ffff and $420000, aliasing $400000.
+    assert_eq!(
+        pcs(&xref_with(&fx, "400000", &["--a5", "41ffef"])),
+        [0x420, 0x426]
+    );
+}
+
+#[test]
 fn xref_limit() {
     let fx = Fixture::new();
     let limited = xref_with(&fx, "a5+0x10", &["--limit", "1"]);

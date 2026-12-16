@@ -73,16 +73,6 @@ pub const REGIONS: &[(&str, u32, u32)] = &[
     ("sound-reset", 0xc80000, 0xc80104),
 ];
 
-/// Work RAM is 128 KiB mirrored across 0x400000..0x43ffff.
-fn canonical(address: i64) -> i64 {
-    let address = address & 0xffff_ffff;
-    if (0x400000..0x440000).contains(&address) {
-        0x400000 + ((address - 0x400000) & 0x1ffff)
-    } else {
-        address
-    }
-}
-
 // ---- raw reads ----
 
 const REGION_NAMES: &[(&str, Region)] = &[
@@ -1320,12 +1310,9 @@ struct Matcher {
     matches: Box<dyn Fn(&Reference) -> bool>,
 }
 
-fn fold_range(lo: i64, hi: i64) -> (i64, i64) {
-    if lo >= 0x400000 && hi < 0x440000 {
-        (canonical(lo), canonical(hi))
-    } else {
-        (lo, hi)
-    }
+/// A byte in the lower work RAM bank has an alias 128 KiB above it.
+fn mirrored_overlap((lo, hi): (i64, i64), (start, end): (i64, i64)) -> bool {
+    lo.max(0x400000).max(start - 0x20000) <= hi.min(0x41ffff).min(end - 0x20000)
 }
 
 fn signed_offset(text: &str) -> Result<i64> {
@@ -1344,10 +1331,11 @@ fn overlaps(lo: i64, hi: i64, reference: &Reference) -> bool {
         None => false,
         Some(target) => {
             let size = i64::from(reference.size).max(1);
-            let first = canonical(i64::from(target));
+            let first = i64::from(target);
             let last = first + size - 1;
-            let (lo, hi) = fold_range(lo, hi);
-            last >= lo && first <= hi
+            (last >= lo && first <= hi)
+                || mirrored_overlap((lo, hi), (first, last))
+                || mirrored_overlap((first, last), (lo, hi))
         }
     }
 }
