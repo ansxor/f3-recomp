@@ -473,10 +473,10 @@ impl Session {
 
 /// Merge profile files into `output`. Returns `{output, inputs, roms, ever_executed, cold_misses}`.
 pub fn profile_merge(output: &str, inputs: &[String]) -> Result<Value> {
-    let canonical = |path: &String| {
-        fs::canonicalize(path).map_or_else(|_| path.clone(), |real| real.display().to_string())
-    };
-    let mut paths: Vec<String> = inputs.iter().map(canonical).collect();
+    let mut paths: Vec<_> = inputs
+        .iter()
+        .map(|path| fs::canonicalize(path).unwrap_or_else(|_| path.into()))
+        .collect();
     paths.sort();
     let total = paths.len();
     paths.dedup();
