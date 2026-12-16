@@ -772,6 +772,17 @@ fn xref_targets() {
 }
 
 #[test]
+fn xref_distinguishes_hex_ranges_from_a5_offsets() {
+    let fx = Fixture::new();
+    let range = xref(&fx, "a50000-a5ffff");
+    assert_eq!(
+        range["match"],
+        json!({"kind":"range", "start":0xa50000, "end":0xa5ffff})
+    );
+    assert_eq!(xref(&fx, "a5-10")["match"]["offset"], -16);
+}
+
+#[test]
 fn xref_roles() {
     let fx = Fixture::new();
     let roles = |target: &str, role: &str| -> Vec<String> {
