@@ -160,7 +160,9 @@ impl GameText {
         let row = ((y >> 3) & 63) as usize;
         match self.row_used {
             Some(mask) => mask & (1 << row) != 0,
-            None => self.map[row * 64..][..64].iter().any(|word| word & 0xff != 0),
+            None => self.map[row * 64..][..64]
+                .iter()
+                .any(|word| word & 0xff != 0),
         }
     }
 
