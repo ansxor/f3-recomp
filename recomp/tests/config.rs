@@ -184,6 +184,34 @@ fn exclusion_cases() {
     }
 }
 
+#[test]
+fn in_rom_addresses_must_not_wrap_to_zero() {
+    let wide_rom = |extra: &str| fixture(&[("rom_size", "0x1_0000_0004"), ("extra", extra)]);
+    for extra in [
+        "[discovery]\nentry_points = [0x1_0000_0000]",
+        "[[discovery.jump_tables]]\naddress = 0\ntargets = ['4294967296']",
+        "[[discovery.jump_tables]]\naddress = 0\ntable = 0x1_0000_0000\ncount = 1",
+        "[[discovery.jump_tables]]\naddress = 0\ntable = 0xffff_fffc\ncount = 2",
+        "[[ram_code]]\ndestination = 0x400000\nsource = 0x1_0000_0000\nlength = 4\n\
+         transform = 'negate_be32'\nentry = 0x400000",
+        "[[ram_code]]\ndestination = 0x400000\nsource = 0xffff_fffc\nlength = 8\n\
+         transform = 'negate_be32'\nentry = 0x400000",
+    ] {
+        assert_config_rejected(&wide_rom(extra), "outside the 32-bit address space");
+    }
+    let interval = exclusion(&[("start", "0xffff_fffe"), ("stop", "0x1_0000_0000")]);
+    assert_config_rejected(&wide_rom(&interval), "invalid exclusion interval");
+}
+
+#[test]
+fn discovery_keeps_last_aligned_pc_and_ignores_out_of_rom_addresses() {
+    let source = fixture(&[
+        ("rom_size", "0x1_0000_0000"),
+        ("extra", "[discovery]\nentry_points = [0xffff_fffe, 0x1_0000_0000]"),
+    ]);
+    assert_eq!(parse(&source).unwrap().discovery.entry_points, [0xffff_fffe]);
+}
+
 fn spec(start: u32, stop: u32, fill: u8) -> Exclusion {
     Exclusion {
         start,

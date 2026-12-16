@@ -154,6 +154,15 @@ fn invalid_specs() {
 }
 
 #[test]
+fn source_words_must_have_representable_addresses() {
+    let source = 0xffff_fffc;
+    let rom = Image::new(source, vec![0; 8]);
+    let spec = RamCodeSpec { source, ..spec() };
+    let error = ram_code::decode(&[spec], &rom).unwrap_err();
+    assert!(error.what.contains("ROM source at 0xfffffffc"));
+}
+
+#[test]
 fn regions_and_images() {
     let rom = rom();
     let ram = ram_code::decode(&[spec()], &rom).unwrap();
