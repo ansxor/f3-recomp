@@ -1099,7 +1099,6 @@ impl Analysis {
         }
         if let Some(split) = compact.find('-')
             && split > 0
-            && !compact.starts_with("a5")
         {
             let lo = i64::from(parse_address(&compact[..split])?);
             let hi = i64::from(parse_address(&compact[split + 1..])?);
