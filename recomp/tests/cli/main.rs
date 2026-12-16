@@ -628,6 +628,23 @@ fn inspect() {
 }
 
 #[test]
+fn inspect_only_infers_a5_from_known_addresses() {
+    let mut fx = Fixture::new();
+    // MOVEA.L $410000,A5 loads an unknown pointer, not the address of its slot.
+    fx.rom[0x400..0x402].copy_from_slice(&0x2a79u16.to_be_bytes());
+    install_fixture(fx.dir.path(), &fx.rom);
+    let indirect = fx.json(&["inspect"], &["--json"]);
+    assert_eq!(field("a5", &indirect), &Value::Null);
+    assert_eq!(pcs(&xref(&fx, "410010")), [0x412]);
+
+    // LEA $1e(PC),A5; NOP
+    fx.rom[0x400..0x406].copy_from_slice(&words(&[0x4bfa, 0x001e, 0x4e71]));
+    install_fixture(fx.dir.path(), &fx.rom);
+    let relative = fx.json(&["inspect"], &["--json"]);
+    assert_eq!(int(field("a5", &relative)), 0x420);
+}
+
+#[test]
 fn inspect_options() {
     let fx = Fixture::new();
     let summary = fx.json(&["inspect"], &["--json", "--summary"]);

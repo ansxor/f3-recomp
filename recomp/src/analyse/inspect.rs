@@ -24,7 +24,7 @@ use crate::fail;
 use crate::m68k::decode::{self, Decoded, MameDefault, Reason};
 use crate::m68k::flow::{Escape, Flow};
 use crate::m68k::format::{self, Reference, Role};
-use crate::m68k::insn::{Ea, Insn, Op, Size, op_name};
+use crate::m68k::insn::{Ea, Insn, Op, Size, op_name, static_address};
 
 // ---- addresses ----
 
@@ -533,13 +533,13 @@ fn detect_a5(program: &Program, live: &PcSet) -> Vec<(i64, i64)> {
     let mut counts: BTreeMap<i64, i64> = BTreeMap::new();
     for pc in live {
         let value = match program.insn(*pc).map(|insn| &insn.op) {
-            Some(Op::Lea(Ea::Absolute(value), 5))
-            | Some(Op::Movea(Size::Long, Ea::Absolute(value), 5)) => i64::from(*value),
-            Some(Op::Lea(Ea::Immediate(value), 5))
-            | Some(Op::Movea(Size::Long, Ea::Immediate(value), 5)) => *value,
-            _ => continue,
+            Some(Op::Lea(ea, 5)) => static_address(ea),
+            Some(Op::Movea(Size::Long, Ea::Immediate(value), 5)) => Some(*value as u32),
+            _ => None,
         };
-        *counts.entry(value & 0xffff_ffff).or_insert(0) += 1;
+        if let Some(value) = value {
+            *counts.entry(i64::from(value)).or_insert(0) += 1;
+        }
     }
     let mut candidates: Vec<(i64, i64)> = counts.into_iter().collect();
     candidates.sort_by(|(a, count_a), (b, count_b)| count_b.cmp(count_a).then(a.cmp(b)));
