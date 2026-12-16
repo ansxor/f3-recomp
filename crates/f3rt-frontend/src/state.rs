@@ -83,8 +83,7 @@ pub fn save_slot(
     Ok(())
 }
 
-/// Loads a slot, requiring the same ROM set, scale and border. The machine state is restored to
-/// the pre-load snapshot when the payload fails to load.
+/// Loads a slot with the same ROM set, scale and border, leaving the machine untouched on error.
 pub fn load_slot(
     machine: &mut Machine,
     path: &Path,
@@ -99,7 +98,7 @@ pub(crate) fn load_slot_into(
     path: &Path,
     scale: u32,
     border: u32,
-    mut target: Option<&mut f3rt_video::game::SceneSnapshot>,
+    target: Option<&mut f3rt_video::game::SceneSnapshot>,
 ) -> Result<(), String> {
     let file = match std::fs::read(path) {
         Ok(file) => file,
@@ -126,13 +125,7 @@ pub(crate) fn load_slot_into(
     if crc32(bytes) != checksum {
         return Err("Save-state checksum mismatch".to_owned());
     }
-    let mut previous = vec![0u8; machine.state_size()];
-    machine.save_state(&mut previous)?;
-    if let Err(error) = machine.load_state_into(bytes, target.as_deref_mut()) {
-        let _ = machine.load_state_into(&previous, target);
-        return Err(error);
-    }
-    Ok(())
+    machine.load_state_into(bytes, target)
 }
 
 /// `frontend_state_slot`: the C++ `save` flag entry point.
@@ -260,6 +253,24 @@ mod tests {
         assert_eq!(error, "Save-state checksum mismatch");
         assert_eq!(machine.ram[0x42], 0x11);
         assert_eq!(machine.state_crc(), crc);
+    }
+
+    #[test]
+    fn invalid_snapshot_with_valid_checksum_preserves_queued_audio() {
+        let file = TempFile::new();
+        let mut machine = fixture::machine();
+        save_slot(&mut machine, file.path(), 1, 0).unwrap();
+        let mut bytes = std::fs::read(file.path()).unwrap();
+        bytes[HEADER_SIZE + f3rt_machine::state_io::CANONICAL_F3CPU_CC_OP] = u8::MAX;
+        let checksum = crc32(&bytes[HEADER_SIZE..]);
+        bytes[40..44].copy_from_slice(&checksum.to_be_bytes());
+        std::fs::write(file.path(), bytes).unwrap();
+
+        machine.next_event();
+        let queued = machine.audio.available_frames();
+        assert!(queued > 0);
+        assert!(load_slot(&mut machine, file.path(), 1, 0).is_err());
+        assert_eq!(machine.audio.available_frames(), queued);
     }
 
     #[test]
