@@ -25,6 +25,9 @@ use f3rt_machine::state_io::{
 };
 use f3rt_machine::{ExcludedRange, F3Block, InputConfig, Machine, MachineConfig, RamCode};
 
+#[path = "proptest/timeline.rs"]
+mod timeline;
+
 fn fixture() -> MachineConfig {
     let mut roms = MachineConfig {
         name: "proptest".to_owned(),

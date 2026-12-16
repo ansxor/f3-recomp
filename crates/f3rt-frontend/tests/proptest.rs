@@ -629,6 +629,40 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
 
     #[test]
+    fn checksummed_rejections_preserve_buffered_audio(
+        events in 1usize..12,
+        drain in 0usize..512,
+        attempts in 1usize..4,
+        invalid in 128u8..=255,
+    ) {
+        let dir = TestDir::new();
+        let path = dir.0.join("slot");
+        let mut m = machine();
+        save_slot(&mut m, &path, 1, 0).unwrap();
+        let mut file = fs::read(&path).unwrap();
+        file[HEADER_SIZE + f3rt_machine::state_io::CANONICAL_F3CPU_CC_OP] = invalid;
+        let checksum = f3rt_machine::crc32::crc32(&file[HEADER_SIZE..]);
+        file[40..44].copy_from_slice(&checksum.to_be_bytes());
+        fs::write(&path, file).unwrap();
+
+        for _ in 0..events {
+            m.next_event();
+        }
+        let available = m.audio.available_frames();
+        prop_assert!(available > 0);
+        let drain = drain % available;
+        let mut pcm = vec![0; 2 * available];
+        prop_assert_eq!(m.audio_render(&mut pcm, drain), drain);
+        let frame = m.frame;
+        for _ in 0..attempts {
+            prop_assert!(load_slot(&mut m, &path, 1, 0).is_err());
+            prop_assert_eq!(m.frame, frame);
+            prop_assert_eq!(m.audio.available_frames(), available - drain);
+        }
+        prop_assert_eq!(m.audio_render(&mut pcm, available), available - drain);
+    }
+
+    #[test]
     fn save_header_and_payload_corruption_is_atomic(
         scale in 1u32..5, border in 0u32..161, offset in any::<usize>(), xor in 1u8..=255, left in any::<u8>(), right in any::<u8>(),
     ) {
