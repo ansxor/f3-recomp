@@ -48,10 +48,9 @@ void SeededScheduleInputSource::reset() {
 }
 
 void SeededScheduleInputSource::advance_internal(uint64_t f) {
-    bool p1_coin =
-        (f >= config_.p1_coin_frame && f < config_.p1_coin_frame + config_.p1_coin_duration);
-    bool p2_coin = config_.versus && (f >= config_.p2_coin_frame &&
-                                      f < config_.p2_coin_frame + config_.p2_coin_duration);
+    bool p1_coin = f >= config_.p1_coin_frame && f - config_.p1_coin_frame < config_.p1_coin_duration;
+    bool p2_coin = config_.versus && f >= config_.p2_coin_frame &&
+                   f - config_.p2_coin_frame < config_.p2_coin_duration;
 
     bool p1_start = false;
     if (f >= config_.start_begin && f < config_.start_end) {
@@ -63,7 +62,7 @@ void SeededScheduleInputSource::advance_internal(uint64_t f) {
     if (config_.versus && f >= config_.start_begin && f < config_.start_end) {
         uint32_t phase = uint32_t(f % config_.start_period);
         p2_start = (phase >= config_.p2_start_offset &&
-                    phase < config_.p2_start_offset + config_.start_pulse_len);
+                    phase - config_.p2_start_offset < config_.start_pulse_len);
     }
 
     if (f >= config_.mashing_begin && (f % config_.mashing_period == 0)) {

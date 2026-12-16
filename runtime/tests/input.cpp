@@ -1,5 +1,6 @@
 #include "f3rt/machine.hpp"
 #include "f3rt/input.hpp"
+#include "inputs.hpp"
 #include "support.hpp"
 #include <gtest/gtest.h>
 #include <rapidcheck/gtest.h>
@@ -163,6 +164,33 @@ TEST(Input, StartButtonActiveLow) {
     auto m = std::make_unique<f3rt::Machine>(fixture());
     m->set_input(0, 0x1000, true);
     EXPECT_FALSE(m->read32(IO_SYSTEM) & 0x1000) << "Active-low start input";
+}
+
+TEST(SeededSchedule, OffsetStartPulseDoesNotWrap) {
+    f3rt::runner::ScheduleConfig config{
+        .start_begin = 0,
+        .start_end = 2,
+        .start_period = UINT32_MAX,
+        .start_pulse_len = UINT32_MAX,
+        .p2_start_offset = 1,
+    };
+    f3rt::runner::SeededScheduleInputSource schedule(0, config);
+    EXPECT_EQ(schedule.step(0)[1], 0);
+    EXPECT_EQ(schedule.step(1)[1], 0x80);
+    EXPECT_EQ(schedule.step(2)[1], 0);
+}
+
+TEST(SeededSchedule, CoinWindowsCanExtendPastUint32Max) {
+    f3rt::runner::ScheduleConfig config{
+        .p1_coin_frame = 1,
+        .p1_coin_duration = UINT32_MAX,
+        .p2_coin_frame = 2,
+        .p2_coin_duration = UINT32_MAX,
+    };
+    f3rt::runner::SeededScheduleInputSource schedule(0, config);
+    EXPECT_EQ(schedule.step(0)[0], 0);
+    EXPECT_EQ(schedule.step(1)[0], 0x100);
+    EXPECT_EQ(schedule.step(2)[1], 0x100);
 }
 
 // RapidCheck property: Local input bit packing preserves active-low invariant on port lines.
