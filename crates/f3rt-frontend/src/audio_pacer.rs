@@ -58,8 +58,10 @@ impl AudioPacer {
     }
 
     fn cap_frames(&self) -> usize {
-        self.config.target_frames
-            + self.config.rate as usize * self.config.max_queue_ms as usize / 1000
+        let extra = u64::from(self.config.rate) * u64::from(self.config.max_queue_ms) / 1000;
+        self.config
+            .target_frames
+            .saturating_add(usize::try_from(extra).unwrap_or(usize::MAX))
     }
 
     pub fn before_push(
@@ -154,6 +156,17 @@ mod tests {
         assert!(action.drop_backlog);
         assert_eq!(action.lead_silence_frames, 0);
         assert_eq!(pacer.stats().drops, 1);
+    }
+
+    #[test]
+    fn queue_below_target_is_kept_when_the_cap_exceeds_usize() {
+        let mut pacer = AudioPacer::new(AudioPacerConfig {
+            rate: 1000,
+            target_frames: usize::MAX,
+            max_queue_ms: 1,
+            throttle: true,
+        });
+        assert_eq!(pacer.before_push(1, 1), AudioPacerAction::default());
     }
 
     #[test]
