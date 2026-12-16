@@ -30,6 +30,7 @@ fn validated_specs(specs: &[RamCodeSpec], rom: &Image) -> Result<Vec<RamCodeSpec
             || length % 4 != 0
             || spec.source % 2 != 0
             || !source_in_rom
+            || i64::from(spec.source) + length - 4 > i64::from(Pc::MAX)
             || destination % 2 != 0
             || entry % 2 != 0
             || !(fits_window(0x400000, 0x440000) || fits_window(0x600000, 0x610000))

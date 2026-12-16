@@ -23,12 +23,13 @@ fn pick<'a>(overrides: &[(&str, &'a str)], key: &str, default: &'a str) -> &'a s
         .map_or(default, |(_, value)| value)
 }
 
-/// A minimal valid config. Overrides: `rom_extra`, `lane_extra`, `regions`, `extra`.
+/// A minimal valid config. Overrides: `rom_size`, `rom_extra`, `lane_extra`, `regions`, `extra`.
 pub fn fixture(overrides: &[(&str, &str)]) -> String {
     let regions = pick(overrides, "regions", "");
+    let rom_size = pick(overrides, "rom_size", "0x1000");
     format!(
-        "[game]\nid = \"fixture\"\n[rom]\nsize = 0x1000\ninterleave = 1\n{}\
-         [[rom.lanes]]\nfile = \"program\"\nsize = 0x1000\ncrc = \"12345678\"\n\
+        "[game]\nid = \"fixture\"\n[rom]\nsize = {rom_size}\ninterleave = 1\n{}\
+         [[rom.lanes]]\nfile = \"program\"\nsize = {rom_size}\ncrc = \"12345678\"\n\
          sha1 = \"0123456789abcdef0123456789abcdef01234567\"\n{}\
          [sprites_hi]\nsize = 0\n[tiles]\nsize = 0\n[tiles_hi]\nsize = 0\n[sound]\nsize = 0\n[samples]\nsize = 0\n{}{}",
         pick(overrides, "rom_extra", ""),

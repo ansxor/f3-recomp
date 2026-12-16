@@ -446,6 +446,14 @@ fn to_pc(where_: &str, value: i64) -> Result<Pc> {
     })
 }
 
+fn longword_base(where_: &str, address: i64, count: i64) -> Result<Pc> {
+    let base = to_pc(where_, address)?;
+    if count > 1 + i64::from(Pc::MAX - base) / 4 {
+        fail!(where = where_, "last longword outside the 32-bit address space");
+    }
+    Ok(base)
+}
+
 fn read_discovery(root: &Table, rom_size: i64, exclusions: &[Exclusion]) -> Result<Discovery> {
     let table = root.section("discovery")?;
     let where_ = table.where_.as_str();
@@ -457,9 +465,10 @@ fn read_discovery(root: &Table, rom_size: i64, exclusions: &[Exclusion]) -> Resu
         "recursive" => fail!(where = where_, "recursive discovery is unsupported"),
         coverage => fail!(where = where_, "unknown discovery coverage mode {coverage:?}"),
     }
-    let included = |where_: &str, pc: i64| -> Result<()> {
-        match exclusion::find(exclusions, pc as Pc) {
-            None => Ok(()),
+    let included = |where_: &str, pc: i64| -> Result<Pc> {
+        let pc = to_pc(where_, pc)?;
+        match exclusion::find(exclusions, pc) {
+            None => Ok(pc),
             Some(Exclusion {
                 start,
                 stop,
@@ -469,31 +478,28 @@ fn read_discovery(root: &Table, rom_size: i64, exclusions: &[Exclusion]) -> Resu
             }) => fail!(
                 where = where_,
                 "excluded PC {} in [{}, {}): {reason}; {evidence}",
-                hex_alt(pc),
+                hex_alt(i64::from(pc)),
                 hex_alt(i64::from(*start)),
                 hex_alt(i64::from(*stop))
             ),
         }
     };
-    let in_rom = |pc: &i64| 0 <= *pc && *pc < rom_size;
-    let addresses = list(aligned_address);
-    let entry_points: Vec<i64> = table
-        .default("entry_points", &addresses, Vec::new())?
-        .into_iter()
-        .filter(in_rom)
-        .collect();
-    let entry_where = format!("{where_}.entry_points");
-    for pc in &entry_points {
-        included(&entry_where, *pc)?;
-    }
+    let addresses = |where_: &str, value: &Value| -> Result<Vec<Pc>> {
+        let mut pcs = Vec::new();
+        for (index, value) in array(where_, value)?.iter().enumerate() {
+            let path = format!("{where_}[{index}]");
+            let pc = aligned_address(&path, value)?;
+            if (0..rom_size).contains(&pc) {
+                pcs.push(included(&path, pc)?);
+            }
+        }
+        Ok(pcs)
+    };
+    let entry_points = table.default("entry_points", &addresses, Vec::new())?;
     let read_jump_table = |where_: &str, value: &Value| -> Result<JumpTableSpec> {
         let table = Table::create(where_, value)?;
         let address_value = table.required("address", aligned_address)?;
-        let targets: Vec<i64> = table
-            .default("targets", &addresses, Vec::new())?
-            .into_iter()
-            .filter(in_rom)
-            .collect();
+        let targets = table.default("targets", &addresses, Vec::new())?;
         let pointers = match table.optional("table", address)? {
             Some(address) => {
                 let count = table.required("count", self::address)?;
@@ -505,25 +511,21 @@ fn read_discovery(root: &Table, rom_size: i64, exclusions: &[Exclusion]) -> Resu
                     fail!(where = where_, "jump table outside ROM");
                 }
                 Some(PointerTable {
-                    address: address as u32,
+                    address: longword_base(where_, address, count)?,
                     count,
                 })
             }
             None => None,
         };
-        included(where_, address_value)?;
-        for target in &targets {
-            included(where_, *target)?;
-        }
         Ok(JumpTableSpec {
-            address: to_pc(where_, address_value)?,
-            targets: targets.into_iter().map(|target| target as Pc).collect(),
+            address: included(where_, address_value)?,
+            targets,
             pointers,
         })
     };
     let jump_tables = table.default("jump_tables", list(read_jump_table), Vec::new())?;
     Ok(Discovery {
-        entry_points: entry_points.into_iter().map(|pc| pc as Pc).collect(),
+        entry_points,
         jump_tables,
     })
 }
@@ -562,7 +564,7 @@ fn read_ram_code(root: &Table, rom_size: i64) -> Result<Vec<RamCodeSpec>> {
         };
         Ok(RamCodeSpec {
             destination: destination as u32,
-            source: source as u32,
+            source: longword_base(where_, source, length / 4)?,
             length: length as usize,
             transform,
             entry: entry as Pc,
