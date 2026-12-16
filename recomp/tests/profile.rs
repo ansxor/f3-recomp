@@ -76,6 +76,21 @@ fn write_and_load() {
     assert_eq!(read(&path), read(&second), "writing is stable");
 }
 
+#[cfg(unix)]
+#[test]
+fn load_distinguishes_native_path_from_its_lossy_display() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(OsStr::from_bytes(b"\xff.profile"));
+    fs::write(dir.path().join("\u{fffd}.profile"), "F3-BLOCK-PROFILE 1\n").unwrap();
+    fs::write(&path, CANONICAL).unwrap();
+
+    let profile = Profile::load(&path).unwrap();
+    assert_eq!(profile.count(Hit, Main, 1, 2), Some(3));
+}
+
 #[test]
 fn merge_write_and_load() {
     let left = load(
