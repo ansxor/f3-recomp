@@ -831,7 +831,7 @@ impl Analysis {
             .pcs
             .iter()
             .filter_map(|pc| self.hits(*pc))
-            .fold(0u64, u64::wrapping_add);
+            .fold(0u64, u64::saturating_add);
         let mut fields = Map::new();
         fields.insert("entry".into(), routine.entry.into());
         fields.insert("name".into(), routine_name(routine.entry).into());
