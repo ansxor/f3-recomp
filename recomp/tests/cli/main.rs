@@ -987,6 +987,19 @@ fn flow_json() {
 }
 
 #[test]
+fn flow_marks_repeated_callees_at_the_depth_limit() {
+    let mut fx = Fixture::new();
+    // Redirect the second call to the same routine as the first.
+    fx.rom[0x41a..0x41e].copy_from_slice(&0x420u32.to_be_bytes());
+    install_fixture(fx.dir.path(), &fx.rom);
+    let tree = flow_with(&fx, "reset", &["--depth", "1"]);
+    assert_eq!(routines(&tree, "callees"), [0x420, 0x420]);
+    let edges = items(field("callees", &tree));
+    assert_eq!(field("repeated", &edges[0]), &json!(false));
+    assert_eq!(field("repeated", &edges[1]), &json!(true));
+}
+
+#[test]
 fn flow_callers() {
     let fx = Fixture::new();
     let leaf = flow(&fx, "0x420");

@@ -1169,14 +1169,7 @@ impl Analysis {
         fields
     }
 
-    fn tree(
-        &self,
-        remaining: i64,
-        entry: Pc,
-        seen: &mut BTreeSet<Pc>,
-        shown: &mut Vec<Pc>,
-    ) -> Vec<Value> {
-        seen.insert(entry);
+    fn tree(&self, remaining: i64, entry: Pc, seen: &mut BTreeSet<Pc>) -> Vec<Value> {
         let mut out = Vec::new();
         for edge in self
             .callees
@@ -1184,14 +1177,11 @@ impl Analysis {
             .map(Vec::as_slice)
             .unwrap_or_default()
         {
-            let repeated = seen.contains(&edge.dst);
-            if !repeated {
-                shown.push(edge.dst);
-            }
+            let repeated = !seen.insert(edge.dst);
             let children = if repeated || remaining <= 1 {
                 Vec::new()
             } else {
-                self.tree(remaining - 1, edge.dst, seen, shown)
+                self.tree(remaining - 1, edge.dst, seen)
             };
             let mut fields = self.edge_json(false, edge);
             fields.insert("repeated".into(), repeated.into());
@@ -1251,12 +1241,11 @@ impl Analysis {
                 hex_alt(i64::from(pc))
             )
         };
-        let mut seen = BTreeSet::new();
-        let mut shown = vec![entry];
+        let mut shown = BTreeSet::from([entry]);
         let callees = if depth == 0 {
             Vec::new()
         } else {
-            self.tree(depth, entry, &mut seen, &mut shown)
+            self.tree(depth, entry, &mut shown)
         };
         let unresolved: BTreeSet<Pc> = shown
             .iter()
