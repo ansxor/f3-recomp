@@ -531,10 +531,8 @@ impl MachineState {
     }
 
     pub fn raster_time(&self, pixels: u64) -> u64 {
-        pixels
-            .wrapping_mul(u64::from(MAIN_CLOCK))
-            .wrapping_add(u64::from(PIXEL_CLOCK) - 1)
-            / u64::from(PIXEL_CLOCK)
+        let scaled = u128::from(pixels) * u128::from(MAIN_CLOCK);
+        scaled.div_ceil(u128::from(PIXEL_CLOCK)) as u64
     }
 
     pub fn bind_cpu_windows(&mut self) {
