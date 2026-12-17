@@ -1,10 +1,8 @@
 //! Thin FFI seam: every raw pointer, C callback and zeroed heap allocation the host hands across
 //! the ABI is wrapped here, so the machine and CPU modules stay safe Rust.
 
-use std::ffi::c_void;
 use std::ptr::NonNull;
 
-use f3rt_video::game::VideoStage;
 use f3rt_video::game::scene_snapshot::SceneSnapshot;
 
 use crate::cpu_abi::{self, F3Cpu};
@@ -117,109 +115,18 @@ impl Drop for OwnedMachineState {
     }
 }
 
-/// Non-throwing C trampoline for tool-only scanout at VBSTART, when no `GameVideo` is installed.
-///
-/// Palette, graphics, control, and output pixels are passed explicitly so the host callback never
-/// reaches back into `Machine` while Rust holds an active borrow.
-pub type ScanoutTrampoline = unsafe extern "C" fn(
-    *mut c_void,
-    *const u8,
-    usize,
-    *const u8,
-    usize,
-    *const u8,
-    usize,
-    *mut u32,
-    usize,
-);
-
-pub struct ScanoutHook {
-    function: ScanoutTrampoline,
-    userdata: *mut c_void,
-}
-
-impl ScanoutHook {
-    /// # Safety
-    /// `callback` must be a non-throwing `ScanoutTrampoline` and `userdata` must be its argument;
-    /// both must outlive the hook.
-    pub unsafe fn from_usize(callback: usize, userdata: usize) -> ScanoutHook {
-        ScanoutHook {
-            // SAFETY: the caller guarantees the trampoline's signature.
-            function: unsafe { std::mem::transmute::<usize, ScanoutTrampoline>(callback) },
-            userdata: userdata as *mut c_void,
-        }
-    }
-
-    pub fn call(&mut self, palette: &[u8], graphics: &[u8], control: &[u8], pixels: &mut [u32]) {
-        // SAFETY: the trampoline is non-throwing and its userdata outlives the hook.
-        unsafe {
-            (self.function)(
-                self.userdata,
-                palette.as_ptr(),
-                palette.len(),
-                graphics.as_ptr(),
-                graphics.len(),
-                control.as_ptr(),
-                control.len(),
-                pixels.as_mut_ptr(),
-                pixels.len(),
-            );
-        }
-    }
-}
-
-/// Non-throwing pipeline-stage observer installed by the C++ `VideoProbe`.
-pub struct ProbeHook {
-    function: unsafe extern "C" fn(*mut c_void, u8),
-    userdata: *mut c_void,
-}
-
-impl ProbeHook {
-    /// # Safety
-    /// `callback` must be a non-throwing `void (*)(void *, uint8_t)` trampoline and `userdata` must
-    /// be its argument; both must outlive the hook.
-    pub unsafe fn from_usize(callback: usize, userdata: usize) -> ProbeHook {
-        ProbeHook {
-            // SAFETY: the caller guarantees the trampoline's signature.
-            function: unsafe {
-                std::mem::transmute::<usize, unsafe extern "C" fn(*mut c_void, u8)>(callback)
-            },
-            userdata: userdata as *mut c_void,
-        }
-    }
-
-    pub fn call(&mut self, stage: VideoStage) {
-        // SAFETY: the trampoline is non-throwing and its userdata outlives the installed video.
-        unsafe { (self.function)(self.userdata, stage as u8) };
-    }
-}
-
-/// External `SceneSnapshot` capture slot installed by the C++ `GameVideo::set_snapshot_target`.
+/// Pinned capture slot borrowed for the duration of a frame or state restore.
 pub struct SnapshotSlot(NonNull<SceneSnapshot>);
 
 impl SnapshotSlot {
-    /// Wrap an aligned, exclusively-accessible external `SceneSnapshot` pointer.
-    ///
-    /// # Safety
-    /// If non-null, `target` must point to a valid, properly aligned `SceneSnapshot` that stays
-    /// pinned at that address and is not accessed concurrently while this slot is registered.
-    pub unsafe fn from_raw(target: *mut SceneSnapshot) -> Option<SnapshotSlot> {
-        let ptr = NonNull::new(target)?;
-        assert!(
-            ptr.as_ptr().is_aligned(),
-            "SnapshotSlot pointer must be aligned for SceneSnapshot"
-        );
-        Some(SnapshotSlot(ptr))
+    pub fn get(&self) -> &SceneSnapshot {
+        // SAFETY: SnapshotCapture borrows this slot until it removes it from the machine.
+        unsafe { self.0.as_ref() }
     }
 
-    pub fn get(&self) -> Option<&SceneSnapshot> {
-        // SAFETY: guaranteed by `SnapshotSlot::from_raw`.
-        Some(unsafe { self.0.as_ref() })
-    }
-
-    pub fn get_mut(&mut self) -> Option<&mut SceneSnapshot> {
-        // SAFETY: guaranteed by `SnapshotSlot::from_raw`.
-        Some(unsafe { self.0.as_mut() })
+    pub(crate) fn get_mut(&mut self) -> &mut SceneSnapshot {
+        // SAFETY: SnapshotCapture holds the exclusive borrow while the slot is present.
+        unsafe { self.0.as_mut() }
     }
 }
 
@@ -230,8 +137,7 @@ struct SnapshotCapture<'a> {
 
 impl<'a> SnapshotCapture<'a> {
     fn new(machine: &'a mut Machine, target: &'a mut SceneSnapshot) -> Self {
-        // SAFETY: this private guard borrows the target exclusively until it clears the slot.
-        machine.snapshot_target = unsafe { SnapshotSlot::from_raw(target) };
+        machine.snapshot_target = Some(SnapshotSlot(NonNull::from(target)));
         Self {
             machine,
             _target: std::marker::PhantomData,

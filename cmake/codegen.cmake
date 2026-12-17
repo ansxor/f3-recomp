@@ -150,17 +150,13 @@ set(F3_GENERATED_CONFIG_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated_config")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${F3_GAME_CONFIGS})
 set(F3_COMPILE_ROMS_ARGS
     --configs ${F3_GAME_CONFIGS}
-    --output "${CMAKE_CURRENT_BINARY_DIR}/rom_manifest.hpp"
-    --game "${F3_GAME}"
-    --game-output "${F3_GENERATED_CONFIG_DIR}/game_video_config.hpp"
+    --rust-output "${F3_GENERATED_CONFIG_DIR}/rom_manifest.rs"
 )
 f3_run_generator(
     STAMP_FILE "${F3_GENERATED_CONFIG_DIR}/compile_roms.stamp"
     INPUT_FILES ${F3_GAME_CONFIGS}
     EXTRA_DATA "${F3_COMPILE_ROMS_ARGS}"
-    OUTPUT_FILES
-        "${CMAKE_CURRENT_BINARY_DIR}/rom_manifest.hpp"
-        "${F3_GENERATED_CONFIG_DIR}/game_video_config.hpp"
+    OUTPUT_FILES "${F3_GENERATED_CONFIG_DIR}/rom_manifest.rs"
     COMMAND compile-roms ${F3_COMPILE_ROMS_ARGS}
 )
 
@@ -172,9 +168,7 @@ f3_run_generator(
     STAMP_FILE "${F3_GENERATED_CONFIG_DIR}/compile_sprite_units.stamp"
     INPUT_FILES "${F3_GAME_CONFIG}"
     EXTRA_DATA "${F3_COMPILE_SPRITE_UNITS_ARGS}"
-    OUTPUT_FILES
-        "${F3_GENERATED_CONFIG_DIR}/sprite_units.h"
-        "${F3_GENERATED_CONFIG_DIR}/sprite_units.hpp"
+    OUTPUT_FILES "${F3_GENERATED_CONFIG_DIR}/sprite_units.h"
     COMMAND sprite-units ${F3_COMPILE_SPRITE_UNITS_ARGS}
 )
 
@@ -260,20 +254,47 @@ if(F3_ROM_DIR)
             "${F3_GENERATED_DIR}/program.c"
             "${F3_GENERATED_DIR}/program.h"
             "${F3_GENERATED_DIR}/program.bin"
-            "${F3_GENERATED_DIR}/sprite_groups.hpp"
+            "${F3_GENERATED_DIR}/sprite_groups.rs"
             "${F3_GENERATED_DIR}/sprite_groups.json"
             "${F3_GENERATED_DIR}/profile_inventory.json"
-            "${F3_GENERATED_CONFIG_DIR}/enhancements.hpp"
+            "${F3_GENERATED_CONFIG_DIR}/enhancements.rs"
         COMMAND emit ${F3_RECOMP_EMIT_ARGS}
     )
-elseif(F3_GENERATED_DIR AND EXISTS "${F3_GENERATED_DIR}/enhancements.hpp")
-    configure_file("${F3_GENERATED_DIR}/enhancements.hpp"
-        "${F3_GENERATED_CONFIG_DIR}/enhancements.hpp" COPYONLY)
+    set(F3_SPRITE_GROUPS_RS "${F3_GENERATED_DIR}/sprite_groups.rs")
 else()
-    f3_run_generator(
-        STAMP_FILE "${F3_GENERATED_CONFIG_DIR}/enhancements.stamp"
-        INPUT_FILES "${F3_GAME_CONFIG}"
-        OUTPUT_FILES "${F3_GENERATED_CONFIG_DIR}/enhancements.hpp"
-        COMMAND enhancements --config "${F3_GAME_CONFIG}" --output-dir "${F3_GENERATED_CONFIG_DIR}"
-    )
+    set(_enhancement_inputs "${F3_GAME_CONFIG}")
+    set(_enhancement_args "")
+    if(F3_GENERATED_DIR)
+        set(_groups "${F3_GENERATED_DIR}/sprite_groups.json")
+        if(EXISTS "${F3_GENERATED_DIR}/sprite_groups.rs")
+            set(F3_SPRITE_GROUPS_RS "${F3_GENERATED_DIR}/sprite_groups.rs")
+        elseif(EXISTS "${_groups}")
+            set(F3_SPRITE_GROUPS_RS "${F3_GENERATED_CONFIG_DIR}/sprite_groups.rs")
+            f3_run_generator(
+                STAMP_FILE "${F3_GENERATED_CONFIG_DIR}/sprite_groups.stamp"
+                INPUT_FILES "${_groups}"
+                OUTPUT_FILES "${F3_SPRITE_GROUPS_RS}"
+                COMMAND sprite-groups --json "${_groups}" --rust-output "${F3_SPRITE_GROUPS_RS}"
+            )
+        elseif(EXISTS "${F3_GENERATED_DIR}/sprite_groups.hpp")
+            message(FATAL_ERROR "Regenerate the program with f3recomp emit: missing sprite_groups.json or sprite_groups.rs")
+        endif()
+        if(EXISTS "${_groups}")
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_groups}")
+            list(APPEND _enhancement_inputs "${_groups}")
+            list(APPEND _enhancement_args --groups-json "${_groups}")
+        endif()
+    endif()
+    if(F3_GENERATED_DIR AND EXISTS "${F3_GENERATED_DIR}/enhancements.rs")
+        configure_file("${F3_GENERATED_DIR}/enhancements.rs"
+            "${F3_GENERATED_CONFIG_DIR}/enhancements.rs" COPYONLY)
+        file(REMOVE "${F3_GENERATED_CONFIG_DIR}/enhancements.stamp")
+    else()
+        f3_run_generator(
+            STAMP_FILE "${F3_GENERATED_CONFIG_DIR}/enhancements.stamp"
+            INPUT_FILES ${_enhancement_inputs}
+            OUTPUT_FILES "${F3_GENERATED_CONFIG_DIR}/enhancements.rs"
+            COMMAND enhancements --config "${F3_GAME_CONFIG}" --output-dir "${F3_GENERATED_CONFIG_DIR}" ${_enhancement_args}
+        )
+    endif()
 endif()

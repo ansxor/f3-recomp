@@ -1,8 +1,12 @@
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 
-use f3recomp::analyse::sprite::groups::{ABSENT, ClassificationKind, Groups, Lane};
+use f3recomp::analyse::sprite::groups::{
+    ABSENT, Classification, ClassificationKind, Groups, Lane, SHIFT, Writer,
+};
 use f3recomp::analyse::sprite::trace::{self, Seed};
 use f3recomp::analyse::sprite::value::Field;
 use f3recomp::base::image::Image;
@@ -165,71 +169,63 @@ fn writer_seed_json() {
     rejected(r#"{"writers": ["x"]}"#, "invalid sprite writer");
 }
 
-/// `Ok(true)` when the header compiled, `Ok(false)` when no C++ compiler is installed.
-fn compile_cpp_table(result: &Groups) -> bool {
-    let dir = tempfile::tempdir().expect("scratch directory");
-    let header = dir.path().join("sprite-groups.hpp");
-    std::fs::write(&header, result.render_hpp()).expect("write header");
+const RUST_TYPES: &str = "#![allow(dead_code)]
+mod groups {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct SpriteGroupWrite {
+        pub pc: u32,
+        pub base: u8,
+        pub lane: u8,
+        pub group_class: u8,
+        pub shift: u8,
+        pub x_offset: u16,
+        pub y_offset: u16,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct SpriteGroupReset {
+        pub pc: u32,
+        pub base: u8,
+        pub offset: u16,
+    }
+}
+";
+
+/// Compile the native Rust table and check every rendered value.
+fn compile_rust_table(result: &Groups) {
     let mut assertions = format!(
-        "#include {:?}\nusing f3rt::sprite_groups::table;\n",
-        header.to_str().unwrap()
-    );
-    assertions.push_str(&format!(
-        "static_assert(table.writes.size() == {});\n",
-        result.writers.len()
-    ));
-    assertions.push_str(&format!(
-        "static_assert(table.resets.size() == {});\n",
+        "assert_eq!(WRITES.len(), {});\nassert_eq!(RESETS.len(), {});\n",
+        result.writers.len(),
         result.resets.len()
-    ));
+    );
     for (i, w) in result.writers.iter().enumerate() {
-        assertions.push_str(&format!("constexpr auto w{i} = table.writes[{i}];\n"));
         assertions.push_str(&format!(
-            "static_assert(w{i}.pc == {} && w{i}.base == {} && w{i}.lane == {} && w{i}.group_class == {} && w{i}.shift == 8 && w{i}.x_offset == {} && w{i}.y_offset == {});\n",
+            "assert_eq!((i64::from(WRITES[{i}].pc), i64::from(WRITES[{i}].base), i64::from(WRITES[{i}].lane), i64::from(WRITES[{i}].group_class), i64::from(WRITES[{i}].shift), i64::from(WRITES[{i}].x_offset), i64::from(WRITES[{i}].y_offset)), ({}i64, {}i64, {}i64, {}i64, {}i64, {}i64, {}i64));\n",
             w.pc,
             w.base,
             w.lane.bits(),
             w.group_class,
+            SHIFT,
             w.x_offset,
             w.y_offset
         ));
     }
     for (i, r) in result.resets.iter().enumerate() {
-        assertions.push_str(&format!("constexpr auto r{i} = table.resets[{i}];\n"));
         assertions.push_str(&format!(
-            "static_assert(r{i}.pc == {} && r{i}.base == {} && r{i}.offset == {});\n",
+            "assert_eq!((i64::from(RESETS[{i}].pc), i64::from(RESETS[{i}].base), i64::from(RESETS[{i}].offset)), ({}i64, {}i64, {}i64));\n",
             r.pc, r.base, r.offset
         ));
     }
-    let source = dir.path().join("assertions.cpp");
-    std::fs::write(&source, assertions).expect("write assertions");
-    let compiler = std::env::var("CXX").unwrap_or_else(|_| "c++".to_string());
-    let status = Command::new(&compiler)
-        .args([
-            "-std=c++20",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-fsyntax-only",
-            "-I",
-        ])
-        .arg(root().join("include"))
-        .args(["-x", "c++"])
-        .arg(&source)
-        .status();
-    match status {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(error) => panic!("{compiler}: {error}"),
-        Ok(status) => {
-            assert!(status.success(), "valid C++20 header");
-            true
-        }
-    }
+    let source = format!(
+        "{RUST_TYPES}\n{}\nfn main() {{\n{assertions}}}\n",
+        result.render_rs()
+    );
+    common::run_rust(&source);
 }
 
 #[test]
-fn empty_header() {
-    compile_cpp_table(&Groups::make(
+fn empty_table() {
+    compile_rust_table(&Groups::make(
         "empty",
         0,
         0,
@@ -238,6 +234,61 @@ fn empty_header() {
         Vec::new(),
         Vec::new(),
     ));
+}
+
+#[test]
+fn rust_table() {
+    let empty = Groups::empty();
+    assert_eq!(
+        empty.render_rs(),
+        "// Generated from user-supplied ROM. Do not commit.\n\
+         pub const WRITES: &[crate::groups::SpriteGroupWrite] = &[];\n\
+         pub const RESETS: &[crate::groups::SpriteGroupReset] = &[];\n"
+    );
+    let reset = Classification {
+        pc: 0xa2fe,
+        base: 14,
+        offset: 0x44,
+        kind: ClassificationKind::Reset,
+        instruction: "move.w d0,(a6)".to_string(),
+        evidence: "constant".to_string(),
+    };
+    let result = Groups::make(
+        "commandw",
+        0,
+        0,
+        0,
+        vec![Writer {
+            pc: 0x9c90,
+            cursor_reg: 12,
+            base: 14,
+            lane: Lane::XY,
+            x_offset: 0x44,
+            y_offset: 0x46,
+            group_class: 2,
+            rigid: true,
+            root_offsets: Vec::new(),
+        }],
+        Vec::new(),
+        vec![reset],
+    );
+    let rust = result.render_rs();
+    assert_eq!(
+        rust,
+        "// Generated from user-supplied ROM. Do not commit.\n\
+         pub const WRITES: &[crate::groups::SpriteGroupWrite] = &[\n\
+         \x20   crate::groups::SpriteGroupWrite { pc: 0x00009c90, base: 14, lane: 3, group_class: 2, shift: 8, x_offset: 0x0044, y_offset: 0x0046 },\n\
+         ];\n\
+         pub const RESETS: &[crate::groups::SpriteGroupReset] = &[\n\
+         \x20   crate::groups::SpriteGroupReset { pc: 0x0000a2fe, base: 14, offset: 0x0044 },\n\
+         ];\n"
+    );
+    assert_eq!(
+        f3recomp::analyse::sprite::groups::render_rs_from_json(&result.render_json()).unwrap(),
+        rust,
+        "round-trip sprite_groups.json"
+    );
+    compile_rust_table(&result);
 }
 
 /// The traced groups for a game whose ROMs are installed, or `None` to skip.
@@ -374,10 +425,10 @@ fn landmakrj_coverage() {
 }
 
 #[test]
-fn landmakrj_cpp_header() {
+fn landmakrj_rust_table() {
     let Some(result) = landmakrj() else { return };
     assert_eq!(22, result.writers.len());
-    compile_cpp_table(result);
+    compile_rust_table(result);
 }
 
 #[test]
@@ -428,15 +479,15 @@ fn commandw_coverage() {
 fn commandw_cli_output() {
     let Some(result) = commandw() else { return };
     let dir = tempfile::tempdir().expect("scratch directory");
-    let header = dir.path().join("sprite-groups.hpp");
+    let rust_output = dir.path().join("sprite-groups.rs");
     let stats = dir.path().join("sprite-stats.tsv");
     let output = Command::new(env!("CARGO_BIN_EXE_f3recomp"))
         .args(["decisions", "--config"])
         .arg(config_path("commandw"))
         .arg("--rom-dir")
         .arg(rom_dir("commandw"))
-        .args(["--sprite-only", "--sprite-header"])
-        .arg(&header)
+        .args(["--sprite-only", "--sprite-rust-output"])
+        .arg(&rust_output)
         .arg("--sprite-stats")
         .arg(&stats)
         .stdin(Stdio::null())
@@ -448,9 +499,9 @@ fn commandw_cli_output() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(
-        result.render_hpp(),
-        std::fs::read_to_string(&header).unwrap(),
-        "emitted header"
+        result.render_rs(),
+        std::fs::read_to_string(&rust_output).unwrap(),
+        "emitted Rust table"
     );
     let rows: String = result
         .decision_rows()

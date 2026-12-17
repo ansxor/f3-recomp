@@ -58,6 +58,7 @@ pub(super) fn validate_raw(
         let (start, stop) = (*start, *stop);
         if start < base
             || stop <= start
+            || stop > i64::from(u32::MAX)
             || stop - base < 0
             || stop - base > size
             || start % 2 != 0

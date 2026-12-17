@@ -615,6 +615,13 @@ fn native_dispatch_fallback_and_exclusions() {
 }
 
 #[test]
+fn vblank_deadline_does_not_wrap_after_48_hours() {
+    let m = make_machine();
+    let pixels = 10_186_259 * u64::from(FRAME_PIXELS);
+    assert_eq!(m.raster_time(pixels), 2_765_007_062_654);
+}
+
+#[test]
 fn watchdog_whole_board_reset() {
     let mut m = make_machine();
     m.cpu.sr = 0x2700;

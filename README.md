@@ -1,6 +1,6 @@
 # f3-recomp
 
-Static recompilation+runtime for Taito F3 games into native C.
+Static recompilation of Taito F3 games to native C, with a Rust runtime.
 
 ![Screenshot of Land Maker running](./docs/screenshot.png)
 
@@ -25,8 +25,8 @@ Otherwise, alternative build steps are included below.
 ### Requirements
 
 - CMake 3.24+
-- Ninja, C11/C++20 compiler
-- Rust (cargo, rustc; edition 2024), for the runtime crates and the `f3recomp` recompiler in `recomp/` (CMake builds it with Cargo at configure time if `f3recomp` is not on `PATH`, or set `F3_RECOMP_EXECUTABLE`). Corrosion uses a matching `cxxbridge` on `PATH` or builds the version resolved by Cargo.
+- Ninja and a C11 compiler. C++ is needed only if CMake builds missing GPU shader tools (`glslangValidator` or `spirv-cross`) from source.
+- Rust (cargo, rustc; edition 2024) for the runtime, host tools and `f3recomp`. CMake builds the recompiler with Cargo at configure time if `f3recomp` is not on `PATH`, or set `F3_RECOMP_EXECUTABLE`.
 - Git
 - `uv` and Python 3.11+ for shader compilation and the Python tools. The Python tools install Capstone through `uv`.
 
@@ -36,17 +36,26 @@ Otherwise, alternative build steps are included below.
 make build GAME=landmakrj ROM_DIR=roms/landmakrj
 ```
 
-### Renderer boundary
+To build the desktop game with its F1 settings menu but without the host tools or tests:
 
-Rust records GPU work through scoped copy and render passes. Frame textures stay borrowed while
-recording; the C++ host exchanges SDL handles only at the video and overlay ABI.
-The headless build excludes SDL and the GPU backend.
+```sh
+make build GAME=landmakrj BUILD_DIR=build/game-only \
+  CMAKE_ARGS="-DF3RT_HOST_TOOLS=OFF -DBUILD_TESTING=OFF"
+./build/game-only/landmakrj
+```
+
+For a headless-only build, add `-DF3RT_SDL=OFF` to `CMAKE_ARGS` and run with `--headless --frames 600`.
 
 ### Renderer tests
 
 `cargo test -p f3rt-video` runs the native renderer unit and property tests without SDL, a ROM,
-or a GPU. The same suite runs as CTest's `f3rt-video-cargo-test`; C++ integration and GPU parity
-remain in the runtime tests. `proptest` is a Rust dev-dependency only.
+or a GPU. The same suite runs as CTest's `f3rt-video-cargo-test`.
+`cargo test -p f3rt-abi --features tools` runs the host integration tests. With generated
+game code, CTest also runs the ROM-backed `runtime-*` checks, including GPU parity
+when a device is available. `proptest` is a Rust dev-dependency only.
+
+`cargo test -p f3rt-fdp` exercises the independent reference renderer. Use
+`f3rt-tool gameplay --video-diff --frames 900` for a ROM-backed layer comparison.
 
 `cargo test -p f3rt-sprites` checks grouping and draw-time LoD capture against stateful
 reference models. The renderer suite also checks emitted grids through the display-list

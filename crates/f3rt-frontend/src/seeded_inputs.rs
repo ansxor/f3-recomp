@@ -121,7 +121,7 @@ impl SeededScheduleInputSource {
         {
             let phase = phase_of(config.start_period);
             p2_start = phase >= config.p2_start_offset
-                && phase < config.p2_start_offset + config.start_pulse_len;
+                && phase - config.p2_start_offset < config.start_pulse_len;
         }
 
         if frame >= u64::from(config.mashing_begin)
@@ -194,7 +194,7 @@ impl SeededScheduleInputSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::fixture;
+    use f3rt_input::fixture;
 
     fn versus_off() -> ScheduleConfig {
         ScheduleConfig {
@@ -230,6 +230,22 @@ mod tests {
         let mut schedule = SeededScheduleInputSource::new(1, ScheduleConfig::default());
         assert_eq!(schedule.step(799)[0] & 0x80, 0);
         assert_eq!(schedule.step(2400)[0] & 0x80, 0);
+    }
+
+    #[test]
+    fn p2_start_pulse_can_extend_past_u32_max() {
+        let config = ScheduleConfig {
+            start_begin: 0,
+            start_end: 2,
+            start_period: u32::MAX,
+            start_pulse_len: u32::MAX,
+            p2_start_offset: 1,
+            ..ScheduleConfig::default()
+        };
+        let mut schedule = SeededScheduleInputSource::new(0, config);
+        assert_eq!(schedule.step(0), [0x80, 0]);
+        assert_eq!(schedule.step(1), [0x80, 0x80]);
+        assert_eq!(schedule.step(2), [0, 0]);
     }
 
     #[test]

@@ -8,7 +8,7 @@ Checks: >
   modernize-use-override,modernize-use-nullptr,
   readability-identifier-naming
 WarningsAsErrors: ''
-HeaderFilterRegex: '(include|runtime|netplay|games)/'
+HeaderFilterRegex: '(include|runtime|games)/'
 ExcludeHeaderFilterRegex: '(third_party|_deps|\.cache/CPM)/'
 CheckOptions:
   bugprone-misplaced-widening-cast.CheckImplicitCasts: false

@@ -1,4 +1,4 @@
-# Generate build_identity.hpp with a deterministic SHA-256 build hash
+# Generate build_identity.h with a deterministic SHA-256 build hash
 # Variables:
 #   SOURCE_DIR
 #   BINARY_DIR
@@ -33,21 +33,6 @@ endforeach()
 
 string(SHA256 F3_BUILD_HASH_HEX "${_hash_data}")
 
-set(F3_BUILD_HASH_BYTES "")
-string(LENGTH "${F3_BUILD_HASH_HEX}" _hex_len)
-math(EXPR _byte_count "${_hex_len} / 2")
-math(EXPR _last_idx "${_byte_count} - 1")
-foreach(_i RANGE 0 ${_last_idx})
-    math(EXPR _start "${_i} * 2")
-    string(SUBSTRING "${F3_BUILD_HASH_HEX}" ${_start} 2 _hex_byte)
-    if(_i EQUAL 0)
-        string(APPEND F3_BUILD_HASH_BYTES "0x${_hex_byte}")
-    else()
-        string(APPEND F3_BUILD_HASH_BYTES ", 0x${_hex_byte}")
-    endif()
-endforeach()
-
-set(F3_GAME "${GAME_ID}")
 configure_file("${TEMPLATE_FILE}" "${OUTPUT_FILE}.tmp" @ONLY)
 
 execute_process(

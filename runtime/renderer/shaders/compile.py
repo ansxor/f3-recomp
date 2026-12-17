@@ -14,6 +14,8 @@ SHADERS = (
     ("scene_interp", "frag", 2, 3, 1),
     ("rotate", "frag", 1, 0, 1),
     ("postprocess", "frag", 1, 0, 1),
+    ("egui", "vert", 0, 0, 1),
+    ("egui", "frag", 1, 0, 0),
 )
 
 CONSTS = {
@@ -24,6 +26,8 @@ CONSTS = {
     "scene_interp_frag": "SCENE_INTERP_FRAG",
     "rotate_frag": "ROTATE_FRAG",
     "postprocess_frag": "POSTPROCESS_FRAG",
+    "egui_vert": "EGUI_VERT",
+    "egui_frag": "EGUI_FRAG",
 }
 
 

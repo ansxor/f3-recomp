@@ -1,6 +1,4 @@
-//! `runtime/frontend/state.hpp`: local save slots with ROM, scale and border identity.
-
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -56,10 +54,24 @@ pub fn save_slot(
     scale: u32,
     border: u32,
 ) -> Result<(), String> {
-    let mut header = header(machine, scale, border)?;
     let mut bytes = vec![0u8; machine.state_size()];
     machine.save_state(&mut bytes)?;
-    put(&mut header, 40, crc32(&bytes));
+    write_slot(machine, path, scale, border, &bytes).map(|_| ())
+}
+
+pub fn write_slot(
+    machine: &Machine,
+    path: &Path,
+    scale: u32,
+    border: u32,
+    bytes: &[u8],
+) -> Result<u32, String> {
+    if bytes.len() != machine.state_size() {
+        return Err("Save-state size does not match this session".to_owned());
+    }
+    let mut header = header(machine, scale, border)?;
+    let checksum = crc32(bytes);
+    put(&mut header, 40, checksum);
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -69,7 +81,7 @@ pub fn save_slot(
     let write = (|| -> std::io::Result<()> {
         let mut out = std::fs::File::create(&temporary)?;
         out.write_all(&header)?;
-        out.write_all(&bytes)?;
+        out.write_all(bytes)?;
         out.sync_all()
     })();
     if write.is_err() {
@@ -80,11 +92,10 @@ pub fn save_slot(
         let _ = std::fs::remove_file(&temporary);
         return Err(error.to_string());
     }
-    Ok(())
+    Ok(checksum)
 }
 
-/// Loads a slot, requiring the same ROM set, scale and border. The machine state is restored to
-/// the pre-load snapshot when the payload fails to load.
+/// Loads a slot with the same ROM set, scale and border, leaving the machine untouched on error.
 pub fn load_slot(
     machine: &mut Machine,
     path: &Path,
@@ -99,43 +110,33 @@ pub(crate) fn load_slot_into(
     path: &Path,
     scale: u32,
     border: u32,
-    mut target: Option<&mut f3rt_video::game::SceneSnapshot>,
+    target: Option<&mut f3rt_video::game::SceneSnapshot>,
 ) -> Result<(), String> {
-    let file = match std::fs::read(path) {
-        Ok(file) => file,
-        Err(_) => {
-            return Err(format!(
-                "Save-state slot is missing or has an incompatible size: {}",
-                path.display()
-            ));
-        }
-    };
-    if file.len() < HEADER_SIZE || file.len() - HEADER_SIZE != machine.state_size() {
-        return Err(format!(
+    let incompatible = || {
+        format!(
             "Save-state slot is missing or has an incompatible size: {}",
             path.display()
-        ));
+        )
+    };
+    let mut file = std::fs::File::open(path).map_err(|_| incompatible())?;
+    let size = file.metadata().map_err(|_| incompatible())?.len();
+    if size != (HEADER_SIZE + machine.state_size()) as u64 {
+        return Err(incompatible());
     }
     let expected = header(machine, scale, border)?;
-    let received = &file[..HEADER_SIZE];
+    let mut received = [0u8; HEADER_SIZE];
+    file.read_exact(&mut received).map_err(|_| incompatible())?;
     if expected[..40] != received[..40] || expected[44..] != received[44..] {
         return Err("Save-state ROM/scale/border does not match this session".to_owned());
     }
-    let bytes = &file[HEADER_SIZE..];
-    let checksum = get(received, 40);
-    if crc32(bytes) != checksum {
+    let mut bytes = vec![0u8; machine.state_size()];
+    let checksum = get(&received, 40);
+    if file.read_exact(&mut bytes).is_err() || crc32(&bytes) != checksum {
         return Err("Save-state checksum mismatch".to_owned());
     }
-    let mut previous = vec![0u8; machine.state_size()];
-    machine.save_state(&mut previous)?;
-    if let Err(error) = machine.load_state_into(bytes, target.as_deref_mut()) {
-        let _ = machine.load_state_into(&previous, target);
-        return Err(error);
-    }
-    Ok(())
+    machine.load_state_into(&bytes, target)
 }
 
-/// `frontend_state_slot`: the C++ `save` flag entry point.
 pub fn state_slot(
     machine: &mut Machine,
     path: &Path,
@@ -153,7 +154,7 @@ pub fn state_slot(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::fixture;
+    use f3rt_input::fixture;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -260,6 +261,24 @@ mod tests {
         assert_eq!(error, "Save-state checksum mismatch");
         assert_eq!(machine.ram[0x42], 0x11);
         assert_eq!(machine.state_crc(), crc);
+    }
+
+    #[test]
+    fn invalid_snapshot_with_valid_checksum_preserves_queued_audio() {
+        let file = TempFile::new();
+        let mut machine = fixture::machine();
+        save_slot(&mut machine, file.path(), 1, 0).unwrap();
+        let mut bytes = std::fs::read(file.path()).unwrap();
+        bytes[HEADER_SIZE + f3rt_machine::state_io::CANONICAL_F3CPU_CC_OP] = u8::MAX;
+        let checksum = crc32(&bytes[HEADER_SIZE..]);
+        bytes[40..44].copy_from_slice(&checksum.to_be_bytes());
+        std::fs::write(file.path(), bytes).unwrap();
+
+        machine.next_event();
+        let queued = machine.audio.available_frames();
+        assert!(queued > 0);
+        assert!(load_slot(&mut machine, file.path(), 1, 0).is_err());
+        assert_eq!(machine.audio.available_frames(), queued);
     }
 
     #[test]

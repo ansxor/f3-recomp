@@ -29,14 +29,14 @@ use crate::fast_boot::{FastBootRequest, GameBoot, run_fast_boot};
 #[cfg(all(feature = "sdl", feature = "gpu"))]
 use crate::frame_slots::SLOT_COUNT;
 use crate::frame_slots::{FrameSlots, FrameSnapshot, FrameWriter};
-use crate::input::{LOCAL_PLAYER_COUNT, LocalInputWord, apply_local_inputs};
-use crate::input_script::InputScript;
 use crate::settings::FrontendSettings;
 #[cfg(feature = "sdl")]
 use crate::settings::InputMapper;
+use f3rt_input::input::{LOCAL_PLAYER_COUNT, LocalInputWord, apply_local_inputs};
+use f3rt_input::input_script::InputScript;
 
 #[cfg(feature = "sdl")]
-use crate::imgui_sdl3::Target as UiTarget;
+use crate::egui_sdl3::Target as UiTarget;
 #[cfg(feature = "sdl")]
 use crate::sdl::{AudioStream, Gamepads, SdlSession, WindowSize};
 #[cfg(feature = "sdl")]
@@ -50,7 +50,7 @@ pub struct LoadedRomSet {
     pub pref_dir: String,
 }
 
-/// Differential oracle bridge (`f3rt::OracleVerifier` in C++). Wave 3 supplies the real one.
+/// Compares native frames and individual layers with an independent renderer.
 pub trait FrontendOracle {
     fn step(&mut self, m: &mut Machine);
     fn oracle_pixels(&self) -> &[u32];
@@ -70,7 +70,7 @@ pub trait FrontendOracle {
     fn reset(&mut self);
 }
 
-/// Generated/C++ data the frontend needs, with no frontend logic on the host side.
+/// Build-specific ROM, registration, rendering and profiling facilities.
 pub trait FrontendHost: Send + Sync {
     fn default_set(&self) -> &str;
     fn default_rom_dir(&self) -> &str;
@@ -184,9 +184,6 @@ pub struct Options {
     pub motion_interp: bool,
     pub screenshot_frames: Vec<u64>,
     pub open_f1_frame: u64,
-    pub chat_open_frame: u64,
-    pub chat_close_frame: u64,
-    pub chat_send_frames: Vec<(u64, String)>,
     pub preferences: u32,
 }
 
@@ -262,12 +259,6 @@ pub fn parse_args(host: &dyn FrontendHost, args: &[String]) -> Result<Parsed, St
     let mut index = 0;
     while index < args.len() {
         let arg = args[index].clone();
-        if arg.starts_with("--netplay-") {
-            return Err(
-                "Netplay is intentionally disabled in this build; no --netplay-* options are available"
-                    .to_owned(),
-            );
-        }
         match arg.as_str() {
             "--rom-dir" => options.rom_dir = PathBuf::from(value(args, &mut index, &arg)?),
             "--set" => options.set = value(args, &mut index, &arg)?.to_owned(),
@@ -374,20 +365,6 @@ pub fn parse_args(host: &dyn FrontendHost, args: &[String]) -> Result<Parsed, St
             }
             "--open-f1-frame" => {
                 options.open_f1_frame = number(&arg, value(args, &mut index, &arg)?)?;
-            }
-            "--chat-open-frame" => {
-                options.chat_open_frame = number(&arg, value(args, &mut index, &arg)?)?;
-            }
-            "--chat-close-frame" => {
-                options.chat_close_frame = number(&arg, value(args, &mut index, &arg)?)?;
-            }
-            "--chat-send-frame" => {
-                let text = value(args, &mut index, &arg)?.to_owned();
-                if let Some((frame, message)) = text.split_once(':') {
-                    options
-                        .chat_send_frames
-                        .push((number(&arg, frame)?, message.to_owned()));
-                }
             }
             "--help" => return Ok(Parsed::Help),
             _ => return Err(format!("Unknown argument: {arg}")),
@@ -502,10 +479,9 @@ fn help_text() -> String {
          \x20 Auto scales follow window pixels (GPU only); auto-integer uses nearest filtering.\n\
          Arrows: move/dial; Z/X/C: buttons 1/2/3; A/S/D: buttons 4/5/6.\n\
          1/2/3/4: local player start; 5/6/7/8: coin; F3: service; F2: test.\n\
-         Players 3/4 and buttons 4/5/6 are offline only; other P3/P4 controls default to unbound.\n\
-         F1: menu (pauses solo); F12: screenshot; Escape: close menu or quit.\n\
-         F11 or Alt+Enter: toggle fullscreen. Menu includes persisted keyboard/gamepad remapping.\n\
-         Netplay is intentionally disabled in this build.\n",
+         Other P3/P4 controls default to unbound.\n\
+         F1: menu (pauses the game); F12: screenshot; Escape: close menu or quit.\n\
+         F11 or Alt+Enter: toggle fullscreen. Menu includes persisted keyboard/gamepad remapping.\n",
     );
     out
 }
@@ -696,14 +672,6 @@ fn fill_snapshot(
         slot.pixels.clear();
         slot.pixels.extend_from_slice(pixels);
     }
-}
-
-fn crc32_pixels(pixels: &[u32]) -> u32 {
-    let mut bytes = Vec::with_capacity(pixels.len() * 4);
-    for pixel in pixels {
-        bytes.extend_from_slice(&pixel.to_le_bytes());
-    }
-    f3rt_machine::crc32::crc32(&bytes)
 }
 
 /// Emulation side of the driver. Owned by one thread (the main thread when headless).
@@ -1105,7 +1073,7 @@ impl<'a> Emulator<'a> {
         self.host.profile_flush();
         let stats = *self.stats.lock().expect("audio stats lock");
         let pixels = self.machine.native_pixels();
-        let frame_crc = crc32_pixels(pixels);
+        let frame_crc = f3rt_machine::crc32::crc32_pixels(pixels);
         let audio_stats = self.machine.audio_performance_stats();
         let state_crc = self.machine.state_crc();
         println!(
@@ -1621,7 +1589,6 @@ fn run_windowed(
         active_postprocess: options.postprocess.clone(),
         set: options.set.clone(),
         message: settings_error,
-        netplay_own_name: settings.netplay_name.clone(),
         ..UiState::default()
     };
     let stats = Arc::new(Mutex::new(AudioStats::default()));
@@ -1711,8 +1678,6 @@ fn run_windowed(
         let mut surface_saved = false;
         let mut surface_valid = false;
         let mut screenshots_taken: HashSet<u64> = HashSet::new();
-        let mut chat_opened = false;
-        let mut chat_closed = false;
         #[cfg(feature = "gpu")]
         let mut gpu_fdp_readback: Vec<u32> = Vec::new();
         #[cfg(feature = "gpu")]
@@ -1822,27 +1787,12 @@ fn run_windowed(
                     menu_opened = true;
                     ui.set_open(true)?;
                 }
-                if options.chat_open_frame != 0
-                    && !chat_opened
-                    && emulated_frame >= options.chat_open_frame
-                {
-                    chat_opened = true;
-                    ui.open_chat()?;
+                if ui.open() {
+                    use std::fmt::Write as _;
+                    ui_state.status.clear();
+                    write!(ui_state.status, "Paused at frame {emulated_frame}").unwrap();
+                    ui.draw(&ui_state)?;
                 }
-                if options.chat_close_frame != 0
-                    && !chat_closed
-                    && emulated_frame >= options.chat_close_frame
-                {
-                    chat_closed = true;
-                    ui.close_chat();
-                }
-                ui_state.netplay_own_name = settings.netplay_name.clone();
-                ui_state.status = if ui.open() {
-                    format!("Solo paused at frame {emulated_frame}")
-                } else {
-                    "Solo".to_owned()
-                };
-                ui.draw(&ui_state)?;
                 if ui.open() != menu_sent {
                     menu_sent = ui.open();
                     input.release();
@@ -1983,16 +1933,6 @@ fn run_windowed(
                                 ui_state.message =
                                     format!("Preferences saved to {}", config_path.display());
                             }
-                            UiActionKind::NetplayHost | UiActionKind::NetplayJoin => {
-                                ui_state.message =
-                                    "Netplay is intentionally disabled in this build".to_owned();
-                            }
-                            UiActionKind::NetplayCancel | UiActionKind::NetplayLocal => {
-                                ui_state.message =
-                                    "Netplay is intentionally disabled in this build".to_owned();
-                                input.release();
-                                refresh = true;
-                            }
                         }
                         Ok(())
                     })();
@@ -2003,11 +1943,12 @@ fn run_windowed(
                 if quit {
                     break;
                 }
-                let draw_menu = ui.open() || ui.chat_visible();
-                let menu = ui.open();
+                let draw_menu = ui.open();
                 for player in 0..LOCAL_PLAYER_COUNT {
-                    link_ref.input[player]
-                        .store(if menu { 0 } else { input.word(player) }, Ordering::Relaxed);
+                    link_ref.input[player].store(
+                        if draw_menu { 0 } else { input.word(player) },
+                        Ordering::Relaxed,
+                    );
                 }
                 #[cfg(feature = "gpu")]
                 let motion_paced = motion_presentation
@@ -2119,7 +2060,9 @@ fn run_windowed(
                             texture.update(shot.pixels())?;
                         }
                         texture.draw(rotation)?;
-                        ui.render_cpu();
+                        if draw_menu {
+                            ui.render_cpu()?;
+                        }
                         if capture_final || screenshot_pending {
                             let surface = renderer.read_surface()?;
                             if capture_final {
@@ -2788,20 +2731,6 @@ mod tests {
     fn screenshot_frames_are_comma_separated() {
         let options = run(&["--screenshot-frame", "10,20,35"]);
         assert_eq!(options.screenshot_frames, [10, 20, 35]);
-    }
-
-    #[test]
-    fn netplay_flags_are_rejected_with_a_clear_message() {
-        let error = parse_args(&MockHost, &args(&["--netplay-auto", "host"])).unwrap_err();
-        assert!(
-            error.contains("Netplay is intentionally disabled"),
-            "{error}"
-        );
-        let error = parse_args(&MockHost, &args(&["--netplay-server", "1:2"])).unwrap_err();
-        assert!(
-            error.contains("Netplay is intentionally disabled"),
-            "{error}"
-        );
     }
 
     #[test]

@@ -1941,6 +1941,37 @@ mod tests {
     }
 
     #[test]
+    fn text_culling_follows_map_edits() {
+        let mut snapshot = scene();
+        decode_text(&mut snapshot, 1, &[0x11; 4]);
+        snapshot.text.glyphs_mut()[..4].fill(0x11);
+        let map = snapshot.text.map_mut();
+        map[0] = 0;
+        map[64] = 1;
+        for (i, y) in [0, 8].into_iter().enumerate() {
+            let row = &mut snapshot.rows[FIRST + i];
+            row.text = visible_layer(1, 0);
+            row.blend = [8, 0, 0, 0];
+            row.text_y = y;
+        }
+
+        let (pixels, _) = run(
+            &snapshot,
+            0,
+            IndexedLayout {
+                stride: 320,
+                format: PixelFormat::Argb8888,
+            },
+            None,
+            &[],
+            &[],
+            SpriteList::Presented,
+        );
+        assert_eq!(pixels[0], 0xff00_0000, "glyph zero alone must be culled");
+        assert_eq!(pixels[320], 0xffff_0000, "the new glyph must be drawn");
+    }
+
+    #[test]
     fn clip_windows_limit_the_playfield() {
         let mut snapshot = scene();
         let mut layer = visible_layer(1, 0);

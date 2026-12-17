@@ -101,8 +101,8 @@ says why it cannot be lowered (the text form aborts instead).
 
 ### `lower`, `coverage`, `check-irq`, `decisions` options
 
-Unchanged apart from `--json`; `decisions` still accepts `--sprite-writers`, `--sprite-header`
-and `--sprite-stats`.
+`decisions --sprite-rust-output PATH` writes the Rust sprite table in place of the former
+`--sprite-header` C++ output. `--sprite-writers` and `--sprite-stats` are unchanged.
 
 ### `inspect [--profile-tiers F | --profile-slim F] [--a5 A] [--summary] [--json]`
 
@@ -230,7 +230,7 @@ directory.
 ### Runtime sessions
 
 The same server drives live machines. `session_open {game, ...}` spawns `build/<game>/f3rt-tool mcp`
-(a standalone MCP server over one `f3rt::Machine`; run `f3rt-tool mcp --help`), registers its tools as
+(a standalone MCP server over one `f3rt_machine::Machine`; run `f3rt-tool mcp --help`), registers its tools as
 `rt_<name>` with an optional `session_id`, and sends `notifications/tools/list_changed`; `session_close`
 removes them again, and `session_list` reports each session and whether its binary is `fresh`, `stale` or
 `missing`. A binary that changed on disk since `session_open` makes `rt_*` calls fail until the session is

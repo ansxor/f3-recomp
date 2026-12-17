@@ -184,6 +184,40 @@ fn exclusion_cases() {
     }
 }
 
+#[test]
+fn in_rom_addresses_must_not_wrap_to_zero() {
+    let wide_rom = |extra: &str| fixture(&[("rom_size", "0x1_0000_0004"), ("extra", extra)]);
+    for extra in [
+        "[discovery]\nentry_points = [0x1_0000_0000]",
+        "[[discovery.jump_tables]]\naddress = 0\ntargets = ['4294967296']",
+        "[[discovery.jump_tables]]\naddress = 0\ntable = 0x1_0000_0000\ncount = 1",
+        "[[discovery.jump_tables]]\naddress = 0\ntable = 0xffff_fffc\ncount = 2",
+        "[[ram_code]]\ndestination = 0x400000\nsource = 0x1_0000_0000\nlength = 4\n\
+         transform = 'negate_be32'\nentry = 0x400000",
+        "[[ram_code]]\ndestination = 0x400000\nsource = 0xffff_fffc\nlength = 8\n\
+         transform = 'negate_be32'\nentry = 0x400000",
+    ] {
+        assert_config_rejected(&wide_rom(extra), "outside the 32-bit address space");
+    }
+    let interval = exclusion(&[("start", "0xffff_fffe"), ("stop", "0x1_0000_0000")]);
+    assert_config_rejected(&wide_rom(&interval), "invalid exclusion interval");
+}
+
+#[test]
+fn discovery_keeps_last_aligned_pc_and_ignores_out_of_rom_addresses() {
+    let source = fixture(&[
+        ("rom_size", "0x1_0000_0000"),
+        (
+            "extra",
+            "[discovery]\nentry_points = [0xffff_fffe, 0x1_0000_0000]",
+        ),
+    ]);
+    assert_eq!(
+        parse(&source).unwrap().discovery.entry_points,
+        [0xffff_fffe]
+    );
+}
+
 fn spec(start: u32, stop: u32, fill: u8) -> Exclusion {
     Exclusion {
         start,
@@ -422,10 +456,14 @@ fn sprite_digest_parity_and_sensitivity() {
 fn sprite_empty_headers() {
     let units = units_of("");
     assert!(units.is_empty(), "no configured units");
+    let files = units.render();
+    assert_eq!(files.len(), 1, "only the C header is emitted");
+    assert_eq!(files[0].0, "sprite_units.h");
     compile_header(
-        &units.render(),
-        "#include \"sprite_units.hpp\"\nusing namespace f3rt::sprite_units;\n\
-         static_assert(all.empty() && F3_SPRITE_UNIT_COUNT == 0);\nstatic_assert(digest == 0xf2768d41u);\n",
+        &files,
+        "#include \"sprite_units.h\"\n\
+         _Static_assert(F3_SPRITE_UNIT_COUNT == 0, \"unit count\");\n\
+         _Static_assert(F3_SPRITE_UNITS_DIGEST == 0xf2768d41u, \"digest\");\n",
         true,
     );
 }
@@ -433,17 +471,36 @@ fn sprite_empty_headers() {
 #[test]
 fn sprite_populated_headers() {
     let rows = unit_record(&[]) + SPRITE_QUEUE + "size = 18\n";
+    let units = units_of(&rows);
+    assert_eq!(units.iter().map(|unit| unit.id).collect::<Vec<_>>(), [0, 1]);
+    assert_eq!(
+        units
+            .iter()
+            .map(|unit| unit.name.as_str())
+            .collect::<Vec<_>>(),
+        ["objects", "queue"]
+    );
+    assert_eq!(
+        units.iter().map(|unit| unit.reg).collect::<Vec<_>>(),
+        [Register::Address(6), Register::Data(0)]
+    );
+    assert_eq!(
+        units.iter().map(|unit| unit.size).collect::<Vec<_>>(),
+        [128, 18]
+    );
+    assert_eq!(units[1].starts, [2, 4]);
+    assert_eq!(units[1].ends, [6, 8]);
+    let files = units.render();
+    assert_eq!(files.len(), 1, "only the C header is emitted");
+    assert_eq!(files[0].0, "sprite_units.h");
     compile_header(
-        &units_of(&rows).render(),
-        "#include \"sprite_units.hpp\"\n#include <string_view>\nusing namespace f3rt::sprite_units;\nusing f3rt::UnitRegister;\n\
-         static_assert(F3_SPRITE_UNIT_COUNT == 2);\n\
-         static_assert(all[0] == &objects && all[1] == &queue && valid_units());\n\
-         static_assert(objects.id == 0 && std::string_view(objects.name) == \"objects\");\n\
-         static_assert(objects.reg == UnitRegister::A6 && objects.size == 128);\n\
-         static_assert(queue.id == 1 && std::string_view(queue.name) == \"queue\");\n\
-         static_assert(queue.reg == UnitRegister::D0 && queue.size == 18);\n\
-         static_assert(queue.starts[0] == 2 && queue.starts[1] == 4);\n\
-         static_assert(queue.ends[0] == 6 && queue.ends[1] == 8);\n",
+        &files,
+        &format!(
+            "#include \"sprite_units.h\"\n\
+             _Static_assert(F3_SPRITE_UNIT_COUNT == 2, \"unit count\");\n\
+             _Static_assert(F3_SPRITE_UNITS_DIGEST == 0x{:08x}u, \"digest\");\n",
+            units.digest()
+        ),
         true,
     );
 }

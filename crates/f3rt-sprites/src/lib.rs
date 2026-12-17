@@ -1,9 +1,14 @@
 pub mod commandw;
+pub mod config;
 pub mod enhancements;
 pub mod groups;
 pub mod presentation;
 
-pub use enhancements::{EnhancementEntry, EnhancementKind, EnhancementSet, VideoBackend};
+pub use config::{FlickerHold, Follow};
+pub use enhancements::{
+    EnhancementEntry, EnhancementKind, EnhancementSet, EnhancementStage, FlickerHoldStage,
+    RenderPlan, VideoBackend,
+};
 pub use groups::{
     ClassInfo, GroupReport, PcCount, SpriteGroupReset, SpriteGroupTable, SpriteGroupTracker,
     SpriteGroupWrite,

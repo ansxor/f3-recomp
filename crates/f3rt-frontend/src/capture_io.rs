@@ -196,6 +196,18 @@ pub fn dump_machine(machine: &mut Machine, root: &Path) -> Result<(), String> {
         std::fs::write(directory.join("sprite_writers.bin"), out)
             .map_err(|_| "Sprite writers write failed".to_owned())?;
     }
+    #[cfg(feature = "trace_stacked_sr")]
+    {
+        use std::fmt::Write as _;
+        let mut stacked = String::new();
+        for offset in 0..=f3rt_machine::memory_map::RAM_MIRROR_MASK as usize {
+            if machine.stacked_sr_low_bytes.contains(offset) {
+                let _ = writeln!(stacked, "{offset}");
+            }
+        }
+        std::fs::write(directory.join("stacked_sr_low_bytes.txt"), stacked)
+            .map_err(|_| "Stacked SR offsets write failed".to_owned())?;
+    }
     f3_cc_flush(&mut machine.cpu);
     let cpu = &machine.cpu;
     let mut state = format!(
@@ -295,7 +307,7 @@ impl Drop for WavWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::fixture;
+    use f3rt_input::fixture;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 

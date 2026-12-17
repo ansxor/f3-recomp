@@ -1,0 +1,10 @@
+set = "kirameki"
+title = "Kirameki Star Road (Ver 2.10J 1997/08/29)"
+last_code = 0x551
+request = 0x0018e0
+selector_base_ptr = 0x407cc8
+bank_words = [0x416114, 0x416112]
+
+# Sound test 0x0035aa requests both setup codes before the selector for categories 0 and 1.
+category = 0x00394c
+prelude = 0x02e8c0

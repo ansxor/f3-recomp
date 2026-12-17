@@ -156,10 +156,10 @@ pub fn check_irq_json(irq: &Irq) -> Value {
 
 // ---- decisions ----
 
-/// The TSV dump, or only the sprite rows when `sprite_only`. `sprite_header` and `sprite_stats`
-/// name files to write as a side effect.
+/// The TSV dump, or only the sprite rows when `sprite_only`. `sprite_rust_output` and
+/// `sprite_stats` name files to write as a side effect.
 pub fn decisions_tsv(
-    sprite_header: Option<&str>,
+    sprite_rust_output: Option<&str>,
     sprite_stats: Option<&str>,
     writers: &[Seed],
     profile: Option<ProfileSel<'_>>,
@@ -167,8 +167,8 @@ pub fn decisions_tsv(
     program: &Program,
 ) -> Result<String> {
     let groups = trace::run(program, &program.game.config, writers)?;
-    if let Some(path) = sprite_header {
-        output::write_file(Path::new(path), groups.render_hpp())?;
+    if let Some(path) = sprite_rust_output {
+        output::write_file(Path::new(path), groups.render_rs())?;
     }
     if let Some(path) = sprite_stats {
         let text: String = groups

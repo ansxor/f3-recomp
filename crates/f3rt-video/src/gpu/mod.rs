@@ -35,5 +35,6 @@ pub use motion::{GpuMotionHistory, MotionInterpolationStats, MotionResult, Motio
 #[cfg(feature = "gpu")]
 pub use {
     sdl_gpu::{GpuDevice, GpuTexture, Overlay, OverlayTarget},
+    shaders::{EGUI_FRAG, EGUI_VERT, Shader},
     video::GpuVideo,
 };

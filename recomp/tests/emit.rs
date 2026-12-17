@@ -1,7 +1,8 @@
+mod common;
 mod support;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus};
+use std::process::ExitStatus;
 
 use f3recomp::base::image::Image;
 use f3recomp::base::pc::PcMap;
@@ -282,25 +283,43 @@ fn sprite_artifacts_from_emit() {
         out.join("sprite_groups.json").exists(),
         "sprite JSON written"
     );
-    let source = dir.join("verify.cpp");
-    std::fs::write(
-        &source,
-        r#"
-#include "sprite_groups.hpp"
-using f3rt::sprite_groups::table;
-static_assert(table.writes.size() == 1);
-static_assert(table.writes[0].pc == 0x41c);
-static_assert(table.writes[0].lane == 1 && table.writes[0].x_offset == 0x0c);
-"#,
-    )
-    .unwrap();
-    let compiled = Command::new("g++")
-        .args(["-std=c++20", "-fsyntax-only", "-I"])
-        .arg(process::repo_root().join("include"))
-        .arg("-I")
-        .arg(&out)
-        .arg(&source)
-        .status()
-        .expect("run g++");
-    assert!(compiled.success(), "compiled sprite writer table");
+    assert!(
+        !out.join("sprite_groups.hpp").exists(),
+        "retired C++ sprite header not written"
+    );
+    let rust = out.join("sprite_groups.rs");
+    assert!(rust.exists(), "native Rust sprite table written");
+    let rust = std::fs::read_to_string(&rust).unwrap();
+    assert!(rust.contains("pc: 0x0000041c"), "{rust}");
+    let check = format!(
+        r#"#![allow(dead_code)]
+mod groups {{
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct SpriteGroupWrite {{
+        pub pc: u32,
+        pub base: u8,
+        pub lane: u8,
+        pub group_class: u8,
+        pub shift: u8,
+        pub x_offset: u16,
+        pub y_offset: u16,
+    }}
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct SpriteGroupReset {{
+        pub pc: u32,
+        pub base: u8,
+        pub offset: u16,
+    }}
+}}
+{rust}
+fn main() {{
+    assert_eq!(WRITES.len(), 1);
+    assert_eq!(WRITES[0].pc, 0x41c);
+    assert_eq!(WRITES[0].lane, 1);
+    assert_eq!(WRITES[0].x_offset, 0x0c);
+}}
+"#
+    );
+    common::run_rust(&check);
 }

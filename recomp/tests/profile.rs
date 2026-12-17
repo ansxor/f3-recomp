@@ -76,6 +76,21 @@ fn write_and_load() {
     assert_eq!(read(&path), read(&second), "writing is stable");
 }
 
+#[cfg(unix)]
+#[test]
+fn load_distinguishes_native_path_from_its_lossy_display() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(OsStr::from_bytes(b"\xff.profile"));
+    fs::write(dir.path().join("\u{fffd}.profile"), "F3-BLOCK-PROFILE 1\n").unwrap();
+    fs::write(&path, CANONICAL).unwrap();
+
+    let profile = Profile::load(&path).unwrap();
+    assert_eq!(profile.count(Hit, Main, 1, 2), Some(3));
+}
+
 #[test]
 fn merge_write_and_load() {
     let left = load(
@@ -105,4 +120,37 @@ fn merge_write_and_load() {
             cold_misses: 1
         }
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn merge_compares_symlink_targets_by_path_not_display_name() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::symlink;
+
+    use f3recomp::emit::api::profile_merge;
+
+    let dir = tempfile::tempdir().unwrap();
+    let native = dir.path().join(OsStr::from_bytes(b"\x80"));
+    let replacement = dir.path().join("\u{fffd}");
+    for (path, count) in [(&native, 1), (&replacement, 2)] {
+        let text = format!(
+            "F3-BLOCK-PROFILE 1\nrom main 00000001 00000000 00000002\nhit main 00000001 00000000 {count}\n"
+        );
+        fs::write(path, text).unwrap();
+    }
+    let link = |name: &str, target: &Path| {
+        let path = dir.path().join(name);
+        symlink(target, &path).unwrap();
+        path.into_os_string().into_string().unwrap()
+    };
+    let output = dir.path().join("merged.profile");
+    let output = output.to_str().unwrap();
+    let mut inputs = [link("first", &native), link("alias", &native)];
+    assert!(profile_merge(output, &inputs).is_err());
+    inputs[1] = link("second", &replacement);
+    profile_merge(output, &inputs).unwrap();
+    let merged = Profile::load(output).unwrap();
+    assert_eq!(merged.count(Hit, Main, 1, 0), Some(3));
 }

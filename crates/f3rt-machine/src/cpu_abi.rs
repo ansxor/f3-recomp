@@ -1,8 +1,5 @@
-//! `include/f3rt/cpu_abi.h` and `runtime/cpu_abi.cpp`: the generated-code ABI.
-//!
-//! `F3Cpu` is `struct f3_cpu` field for field, and the entry points have the C signatures the
-//! generated blocks call. Nothing here carries `#[unsafe(no_mangle)]`: `crates/f3rt-abi` owns the
-//! exported symbols (Wave 3), and this crate builds alongside the C++ runtime until then.
+//! `F3Cpu` mirrors `struct f3_cpu` in `include/f3rt/cpu_abi.h`. The `f3rt-abi` crate exports
+//! the C entry points that generated blocks call.
 //!
 //! # Attached-CPU contract
 //! A non-null CPU must be live and exclusively accessible for the call. Its runtime must be
@@ -113,7 +110,7 @@ impl Default for F3Cpu {
     }
 }
 
-// Pinned layout: `f3_cpu` is handed to generated C++ code, so the offsets are contract.
+// Generated C accesses these fields directly.
 const _: () = assert!(offset_of!(F3Cpu, pc) == 64);
 const _: () = assert!(offset_of!(F3Cpu, usp) == 68);
 const _: () = assert!(offset_of!(F3Cpu, ssp) == 72);

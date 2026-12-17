@@ -1,4 +1,3 @@
-use std::fmt::Write;
 use std::ops::Deref;
 
 use super::{Config, EmitUnit, Register};
@@ -93,81 +92,7 @@ impl EmitUnits {
         )
     }
 
-    fn cpp_header(&self) -> String {
-        let mut out = String::with_capacity(2048);
-        write!(
-            out,
-            "{BANNER}#pragma once\n#include <array>\n#include <cstddef>\n#include <cstdint>\n\
-             #include \"f3rt/emit_unit.hpp\"\n#include \"sprite_units.h\"\n\nnamespace f3rt::sprite_units {{\n\n"
-        )
-        .unwrap();
-        let addresses = |out: &mut String, name: &str, suffix: &str, pcs: &[Pc]| {
-            let values = pcs
-                .iter()
-                .map(|pc| format!("0x{pc:x}u"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            writeln!(
-                out,
-                "inline constexpr std::array<uint32_t, {}> {name}_{suffix}{{{values}}};",
-                pcs.len()
-            )
-            .unwrap();
-        };
-        if !self.0.is_empty() {
-            out.push_str("namespace detail {\n");
-            for unit in &self.0 {
-                addresses(&mut out, &unit.name, "starts", &unit.starts);
-                addresses(&mut out, &unit.name, "ends", &unit.ends);
-            }
-            out.push_str("} // namespace detail\n\n");
-        }
-        for unit in &self.0 {
-            writeln!(
-                out,
-                "inline constexpr EmitUnit {name}{{{id}u, \"{name}\", detail::{name}_starts, detail::{name}_ends, \
-                 UnitRegister::{reg}, {size}u}};",
-                name = unit.name,
-                id = unit.id,
-                reg = register_name(unit.reg).to_ascii_uppercase(),
-                size = unit.size
-            )
-            .unwrap();
-        }
-        let pointers = self
-            .0
-            .iter()
-            .map(|unit| format!("&{}", unit.name))
-            .collect::<Vec<_>>()
-            .join(", ");
-        write!(
-            out,
-            "\ninline constexpr std::array<const EmitUnit *, {count}> all{{{pointers}}};\n\
-             inline constexpr uint32_t digest = F3_SPRITE_UNITS_DIGEST;\n\n\
-             constexpr bool valid_units() {{\n\
-             \x20   for (std::size_t i = 0; i < all.size(); ++i) {{\n\
-             \x20       const EmitUnit &unit = *all[i];\n\
-             \x20       if (unit.id != i || unit.starts.size() == 0 || unit.starts.size() != unit.ends.size())\n\
-             \x20           return false;\n\
-             \x20       for (std::size_t j = 0; j < unit.starts.size(); ++j)\n\
-             \x20           if ((unit.starts[j] & 1u) || (unit.ends[j] & 1u) || unit.starts[j] >= unit.ends[j])\n\
-             \x20               return false;\n\
-             \x20   }}\n\
-             \x20   return true;\n\
-             }}\n\
-             static_assert(valid_units(), \"emit unit ids must equal their index; PCs even, start < end, starts/ends of equal arity\");\n\
-             static_assert(all.size() == F3_SPRITE_UNIT_COUNT, \"unit count mismatch\");\n\n\
-             }} // namespace f3rt::sprite_units\n",
-            count = self.0.len()
-        )
-        .unwrap();
-        out
-    }
-
     pub fn render(&self) -> Output {
-        vec![
-            ("sprite_units.h".to_string(), self.c_header()),
-            ("sprite_units.hpp".to_string(), self.cpp_header()),
-        ]
+        vec![("sprite_units.h".to_string(), self.c_header())]
     }
 }

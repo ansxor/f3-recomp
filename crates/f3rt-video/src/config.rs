@@ -5,7 +5,7 @@ pub const NATIVE_WIDTH: u32 = 320;
 /// Scanout lines the sprite/line RAM address (`geometry::FRAME_LINES`).
 pub const FRAME_LINES: u32 = 256;
 
-/// `f3rt::VideoConfig` from `include/f3rt/rom.hpp`.
+/// Scanout and map layout from the ROM manifest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VideoConfig {
     pub rotation: u32,

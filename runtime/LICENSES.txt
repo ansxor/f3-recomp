@@ -1,6 +1,6 @@
 Standalone hardware implementations derived from MAME BSD-3-Clause files:
-  video.cpp / video.hpp: Bryan McPhail, ywy, 12Me21
-  audio.cpp: Bryan McPhail, Aaron Giles, R. Belmont, Philip Bennett
+  crates/f3rt-fdp and crates/f3rt-video: Bryan McPhail, ywy, 12Me21
+  crates/f3rt-audio: Bryan McPhail, Aaron Giles, R. Belmont, Philip Bennett
 Reference source: https://github.com/mamedev/mame, revision
 cfc4760a3be9c5a79846b19b6a573cb38459fa7e, local source headers retain authors.
 FDA 15-bit palette interpretation, per-line selection and forward blur also
@@ -35,10 +35,10 @@ CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
 ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
-Musashi: https://github.com/kstenerud/Musashi
+Differential tests only: Musashi (https://github.com/kstenerud/Musashi)
 Revision 313ebf1bd9f4d0d93341eb5ce21fd8a119e9dbdd.
 Copyright 1998-2001 Karl Stenerud. MIT-style permission grant and disclaimer
-are retained in third_party/musashi/readme.txt and source headers.
+are retained in tools/differential/third_party/musashi/readme.txt and source headers.
 Local change: DIVS.W/DIVU.W nonzero divisor clears C before overflow handling,
 matching current MAME rather than upstream Musashi.
 
@@ -46,17 +46,16 @@ Musashi includes a derivative of John R. Hauser's SoftFloat Release 2b.
 This dependency is NOT MIT/BSD: its original permissive commercial-derivative
 notice includes responsibility/indemnification conditions and mandatory
 source notices. All four original notice paragraphs are retained verbatim
-in third_party/musashi/softfloat source files, and the legal overview is in
-third_party/musashi/softfloat/README.txt. No modifications to SoftFloat code.
+in tools/differential/third_party/musashi/softfloat source files, and the legal
+overview is in that directory's README.txt. No modifications to SoftFloat code.
 
-Linked via CPM.cmake (cmake/dependencies.cmake), not vendored: SDL3 (zlib
-license), Dear ImGui (MIT), zlib (zlib license),
-Yojimbo / netcode / reliable / serialize (BSD-3-Clause, Glenn Fiedler and
-Rowan Claude), bundled libsodium (ISC), bundled TLSF (BSD-2-Clause),
-cpp-httplib (MIT), yyjson (MIT), cpp-yyjson (MIT); tests only: GoogleTest
-(BSD-3-Clause), RapidCheck (BSD-2-Clause); GPU shader tools only, when not
-installed: glslang (BSD-3-Clause and others), SPIRV-Cross (Apache-2.0); zlib
-may be built from zlib-ng (zlib license). Packages built from source keep
+The SDL frontend uses egui (MIT OR Apache-2.0). The epaint_default_fonts
+crate ships licenses for the embedded fonts in fonts/: Hack-Regular.txt,
+UFL.txt (Ubuntu), OFL.txt (Noto Emoji), and emoji-icon-font-mit-license.txt.
+
+Provided via CPM.cmake (cmake/dependencies.cmake), not vendored: SDL3 (zlib
+license); GPU shader tools only, when not installed: glslang (BSD-3-Clause
+and others), SPIRV-Cross (Apache-2.0). Packages built from source keep
 their license files in the CPM source cache (CPM_SOURCE_CACHE, default
 ~/.cache/CPM).
 No ROMs, generated game code, decoded graphics, or captured game media are
@@ -69,5 +68,4 @@ files contain the compiler's output for our .dsp sources and our architecture.rs
 standard library; the only import is the in-repo crates/f3rt-audio/faust/es5510.lib. The registry of named controls
 (crates/f3rt-audio/src/hle/faust/support.rs) is project code, not derived from FAUST.
 
-third_party/sha1dc: SHA-1 with collision detection, https://github.com/cr-marcstevens/sha1collisiondetection
-revision a06f1adbe5522f3c939cd6a3f13d5ec7f4c1a988 (MIT, Marc Stevens and Dan Shumow; license in third_party/sha1dc/LICENSE.txt). Unmodified lib/ sources.
+ROM verification uses sha1-checked, the RustCrypto implementation of SHA-1 with collision detection.

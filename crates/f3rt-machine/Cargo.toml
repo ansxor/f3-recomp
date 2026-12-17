@@ -7,10 +7,9 @@ description = "Taito F3 machine: main 68EC020 CPU ABI, bus map, scheduler, and s
 [features]
 default = []
 # `F3RT_TRACE_STACKED_SR`: route work-RAM writes through Machine and track the work-RAM offset of
-# every stacked SR low byte. Off by default, exactly like the C++ build option.
+# every stacked SR low byte.
 trace_stacked_sr = []
-# `F3_PROFILE_SLIM`: a cold main-CPU hit aborts through the C++ profile collector instead of
-# executing. Off by default, exactly like the C++ build option.
+# `F3_PROFILE_SLIM`: record a cold main-CPU hit and abort instead of executing it.
 profile_slim = []
 
 [dependencies]

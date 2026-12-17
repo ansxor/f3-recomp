@@ -1,12 +1,11 @@
 # CTest guard: the game renderer stack takes its scanout geometry from the compile-time
-# f3rt::geometry / game_config::video (games/<game>/config.toml [video]). No source in it may
+# VideoConfig (games/<game>/config.toml [video]). No source in it may
 # spell the default scanout window (first visible line 24, height 232) as a literal.
 # Usage: cmake -DSOURCE_DIR=<repo> -P cmake/check_game_geometry_literals.cmake
 file(GLOB_RECURSE files
-    "${SOURCE_DIR}/runtime/renderer/game/*" "${SOURCE_DIR}/runtime/renderer/gpu/*"
-    "${SOURCE_DIR}/runtime/renderer/shaders/scene*" "${SOURCE_DIR}/runtime/renderer/shaders/sprite*"
-    "${SOURCE_DIR}/games/*/video/*.cpp")
-list(APPEND files "${SOURCE_DIR}/crates/f3rt-video/src/scale.rs" "${SOURCE_DIR}/include/f3rt/game_video.hpp")
+    "${SOURCE_DIR}/crates/f3rt-video/src/game/*.rs" "${SOURCE_DIR}/runtime/renderer/gpu/*"
+    "${SOURCE_DIR}/runtime/renderer/shaders/scene*" "${SOURCE_DIR}/runtime/renderer/shaders/sprite*")
+list(APPEND files "${SOURCE_DIR}/crates/f3rt-video/src/scale.rs")
 set(failures "")
 set(count 0)
 foreach(file IN LISTS files)

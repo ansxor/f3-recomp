@@ -2,22 +2,15 @@ cmake_minimum_required(VERSION 3.24)
 
 option(F3RT_SDL "Build SDL3 frontend" ON)
 option(F3RT_GPU "Build SDL3 GPU presentation (glslang and SPIRV-Cross are built if not installed)" ON)
-option(F3RT_NETPLAY "Build the netplay client and relay server (Yojimbo and httplib)" ON)
-option(F3RT_HOST_TOOLS "Build the host tools: f3rt-tool, f3rt-runner and f3rt-replay" ON)
+option(F3RT_HOST_TOOLS "Build f3rt-tool and f3rt-replay" ON)
 option(F3RT_TRACE_STACKED_SR "Record work RAM words written by main CPU exception entry" OFF)
 option(BUILD_TESTING "Build the unit tests" ON)
 
-project(f3rt VERSION 0.1 LANGUAGES C CXX)
+project(f3rt VERSION 0.1 LANGUAGES C)
 
 # compile_commands.json for clangd and other LSP servers; `make compdb` links it to the root.
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_C_STANDARD 11)
-set(CMAKE_CXX_STANDARD 23)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-
-if(BUILD_TESTING AND NOT F3RT_HOST_TOOLS)
-    message(FATAL_ERROR "BUILD_TESTING requires F3RT_HOST_TOOLS: the tests link f3rt-runner")
-endif()
 
 include(cmake/dependencies.cmake)
 include(cmake/corrosion.cmake)
@@ -25,6 +18,15 @@ include(cmake/codegen.cmake)
 
 # One feature list: a second `corrosion_set_features` would replace this one.
 set(F3RT_ABI_FEATURES "")
+if(F3RT_HOST_TOOLS)
+    list(APPEND F3RT_ABI_FEATURES tools)
+    if(BUILD_TESTING AND F3_GENERATED_DIR)
+        list(APPEND F3RT_ABI_FEATURES rom-tests)
+    endif()
+endif()
+if(F3_PROFILE_INSTRUMENT)
+    list(APPEND F3RT_ABI_FEATURES profile_instrument)
+endif()
 if(F3RT_SDL)
     list(APPEND F3RT_ABI_FEATURES sdl)
     if(F3RT_GPU)
@@ -43,55 +45,13 @@ endif()
 
 # --- Core runtime (f3rt) ----------------------------------------------------
 
-# Games opt into custom boot/netplay implementations via games/<game>/{boot,netplay}/.
+corrosion_set_env_vars(f3rt_abi
+    "F3RT_DEFAULT_SET=${F3_GAME}"
+    "F3RT_DEFAULT_ROM_DIR=${F3_ROM_DIR}"
+    "F3_ENHANCEMENTS_RS=${F3_GENERATED_CONFIG_DIR}/enhancements.rs"
+    "F3_SPRITE_GROUPS_RS=${F3_SPRITE_GROUPS_RS}"
+    "F3RT_ROM_MANIFEST_RS=${F3_GENERATED_CONFIG_DIR}/rom_manifest.rs")
 
-file(GLOB GAME_BOOT_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/games/${F3_GAME}/boot/*.cpp")
-if(GAME_BOOT_SOURCES)
-    set(F3RT_GAME_BOOT_SOURCES ${GAME_BOOT_SOURCES})
-else()
-    set(F3RT_GAME_BOOT_SOURCES runtime/stubs/boot.cpp)
-endif()
-
-file(GLOB GAME_NETPLAY_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/games/${F3_GAME}/netplay/*.cpp")
-if(GAME_NETPLAY_SOURCES)
-    set(F3RT_GAME_NETPLAY_SOURCES ${GAME_NETPLAY_SOURCES})
-else()
-    set(F3RT_GAME_NETPLAY_SOURCES runtime/stubs/netplay.cpp)
-endif()
-
-set(F3RT_NETPLAY_SOURCES "")
-if(F3RT_NETPLAY)
-    set(F3RT_NETPLAY_SOURCES
-        runtime/netplay/client.cpp
-        runtime/netplay/session.cpp
-        runtime/netplay/recorder.cpp
-    )
-endif()
-
-set(F3RT_CORE_SOURCES
-    runtime/third_party/sha1dc/sha1.c
-    runtime/third_party/sha1dc/ubc_check.c
-    runtime/rom.cpp
-    runtime/machine.cpp
-    runtime/renderer/fdp/video.cpp
-    runtime/renderer/game/video.cpp
-    runtime/renderer/game/oracle.cpp
-    runtime/frontend/bridge_frontend_host.cpp
-    runtime/renderer/decode.cpp
-    runtime/renderer/graphics_assets.cpp
-    runtime/renderer/game/scene_snapshot.cpp
-    ${F3RT_GAME_BOOT_SOURCES}
-    ${F3RT_GAME_NETPLAY_SOURCES}
-    runtime/debug/profile.cpp
-    runtime/input.cpp
-    runtime/debug/input_script.cpp
-    runtime/sprites/enhancements.cpp
-    runtime/sprites/groups.cpp
-    runtime/sprites/sprite_system.cpp
-    ${F3RT_NETPLAY_SOURCES}
-)
-
-# Build identity hashes all simulation sources (Rust crates, ABI headers, C++ core, generated program).
 file(GLOB_RECURSE F3_RUST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/crates/f3rt-*/src/*.rs")
 file(GLOB F3_ABI_HEADERS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/f3rt/abi/*.h")
 set(F3_SIMULATION_SOURCES
@@ -100,17 +60,18 @@ set(F3_SIMULATION_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/Cargo.lock"
     ${F3_RUST_SOURCES}
     ${F3_ABI_HEADERS}
-    "${CMAKE_CURRENT_SOURCE_DIR}/include/f3rt/machine.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/include/f3rt/rom.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/include/f3rt/input.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/include/f3rt/video.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/include/f3rt/game_video.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/runtime/state_io.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/f3rt/cpu_abi.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/f3rt/block_profile.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/runtime/main.c"
+    "${F3_GENERATED_CONFIG_DIR}/enhancements.rs"
+    ${F3_SPRITE_GROUPS_RS}
+    "${F3_GENERATED_CONFIG_DIR}/rom_manifest.rs"
 )
-foreach(_src IN LISTS F3RT_CORE_SOURCES)
-    get_filename_component(_abs "${_src}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
-    list(APPEND F3_SIMULATION_SOURCES "${_abs}")
-endforeach()
+file(GLOB F3_BOOT_SOURCE CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/games/${F3_GAME}/boot/boot.rs")
+if(F3_BOOT_SOURCE)
+    corrosion_set_env_vars(f3rt_abi "F3RT_BOOT_RS=${F3_BOOT_SOURCE}")
+    list(APPEND F3_SIMULATION_SOURCES "${F3_BOOT_SOURCE}")
+endif()
 if(F3_GENERATED_DIR)
     list(APPEND F3_SIMULATION_SOURCES
         "${F3_GENERATED_DIR}/program.c"
@@ -126,83 +87,20 @@ set(F3_BUILD_IDENTITY_ARGS
     -DBINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}
     -DGAME_ID=${F3_GAME}
     -DINPUT_FILES_LIST=${CMAKE_CURRENT_BINARY_DIR}/build_identity_inputs.txt
-    -DTEMPLATE_FILE=${CMAKE_CURRENT_SOURCE_DIR}/cmake/build_identity.hpp.in
-    -DOUTPUT_FILE=${F3_GENERATED_CONFIG_DIR}/build_identity.hpp
+    -DTEMPLATE_FILE=${CMAKE_CURRENT_SOURCE_DIR}/cmake/build_identity.h.in
+    -DOUTPUT_FILE=${F3_GENERATED_CONFIG_DIR}/build_identity.h
     -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/generate_build_identity.cmake
 )
 add_custom_command(
-    OUTPUT "${F3_GENERATED_CONFIG_DIR}/build_identity.hpp"
+    OUTPUT "${F3_GENERATED_CONFIG_DIR}/build_identity.h"
     COMMAND ${CMAKE_COMMAND} ${F3_BUILD_IDENTITY_ARGS}
     DEPENDS
         ${F3_SIMULATION_SOURCES}
         ${CMAKE_CURRENT_SOURCE_DIR}/cmake/generate_build_identity.cmake
-        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/build_identity.hpp.in
+        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/build_identity.h.in
         ${CMAKE_CURRENT_BINARY_DIR}/build_identity_inputs.txt
-    COMMENT "Generating build_identity.hpp"
     VERBATIM
 )
-add_custom_target(f3rt_build_identity DEPENDS "${F3_GENERATED_CONFIG_DIR}/build_identity.hpp")
-execute_process(COMMAND ${CMAKE_COMMAND} ${F3_BUILD_IDENTITY_ARGS})
-
-add_library(f3rt STATIC ${F3RT_CORE_SOURCES})
-add_dependencies(f3rt f3rt_build_identity)
-
-# Generated headers are reached as "generated_config/<name>"; runtime sprite headers
-# use "sprites/<name>" to avoid basename ambiguity.
-target_include_directories(f3rt
-    PUBLIC include "${CMAKE_CURRENT_BINARY_DIR}"
-    PRIVATE runtime "${CMAKE_CURRENT_SOURCE_DIR}"
-)
-if(F3_GENERATED_DIR)
-    target_include_directories(f3rt PRIVATE "${F3_GENERATED_DIR}")
-endif()
-
-find_package(Threads REQUIRED)
-target_link_libraries(f3rt
-    PUBLIC f3rt_abi f3rt_video_cxx f3rt_sprites_cxx f3rt_machine_cxx f3rt_frontend_cxx
-    PRIVATE Threads::Threads ZLIB::ZLIB cpp_yyjson::cpp_yyjson
-)
-if(WIN32)
-    target_link_libraries(f3rt PRIVATE ws2_32)
-endif()
-
-target_compile_options(f3rt PRIVATE -Wall -Wextra -Wpedantic)
-target_compile_definitions(f3rt PUBLIC F3RT_DEFAULT_SET="${F3_GAME}")
-if(F3RT_TRACE_STACKED_SR)
-    target_compile_definitions(f3rt PUBLIC F3RT_TRACE_STACKED_SR)
-endif()
-
-if(F3_PROFILE_INSTRUMENT)
-    target_compile_definitions(f3rt PUBLIC F3_PROFILE_INSTRUMENT=1)
-endif()
-if(F3_PROFILE_SLIM)
-    target_compile_definitions(f3rt PUBLIC F3_PROFILE_SLIM_ENABLED=1)
-endif()
-
-# --- Netplay ----------------------------------------------------------------
-
-if(F3RT_NETPLAY)
-    add_library(f3-netplay-shared STATIC netplay/shared/contract.cpp)
-    target_include_directories(f3-netplay-shared PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-    target_link_libraries(f3-netplay-shared PUBLIC Yojimbo::yojimbo httplib::httplib)
-    target_compile_options(f3-netplay-shared PRIVATE -Wall -Wextra -Wpedantic)
-
-    add_library(f3-netplay-relay STATIC
-        netplay/server/relay.cpp
-        netplay/server/state.cpp
-        netplay/server/log_writer.cpp
-        netplay/server/token_service.cpp
-        netplay/server/socket_transport.cpp
-    )
-    target_include_directories(f3-netplay-relay PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" netplay/server)
-    target_link_libraries(f3-netplay-relay PUBLIC f3-netplay-shared cpp_yyjson::cpp_yyjson)
-    target_compile_options(f3-netplay-relay PRIVATE -Wall -Wextra -Wpedantic)
-
-    add_executable(f3-netplay-server netplay/server/main.cpp)
-    target_link_libraries(f3-netplay-server PRIVATE f3-netplay-relay)
-
-    target_link_libraries(f3rt PUBLIC f3-netplay-shared)
-endif()
 
 # --- Recompiled game --------------------------------------------------------
 
@@ -213,59 +111,24 @@ endif()
 # --- Host tools -------------------------------------------------------------
 
 if(F3RT_HOST_TOOLS)
-    add_library(f3rt-runner STATIC
-        tools/runner/runner.cpp
-        tools/runner/inputs.cpp
-        tools/runner/sprite_check.cpp
-    )
-    target_include_directories(f3rt-runner PUBLIC tools/runner runtime)
-    target_link_libraries(f3rt-runner PUBLIC f3rt)
-    if(F3_ROM_DIR)
-        target_compile_definitions(f3rt-runner PRIVATE F3RT_DEFAULT_ROM_DIR="${F3_ROM_DIR}")
-    endif()
-
-    set(F3RT_TOOL_NETPLAY_SOURCES "")
-    if(F3RT_NETPLAY)
-        set(F3RT_TOOL_NETPLAY_SOURCES
-            tools/commands/netplay.cpp
-            tools/commands/netplay_replay.cpp
-        )
-    endif()
-
-    add_executable(f3rt-tool
-        tools/tool.cpp
-        tools/commands/gameplay.cpp
-        tools/commands/motion.cpp
-        tools/commands/sprite_check.cpp
-        tools/commands/mcp.cpp
-        ${F3RT_TOOL_NETPLAY_SOURCES}
-    )
-    target_include_directories(f3rt-tool PRIVATE tools tools/commands)
-    target_link_libraries(f3rt-tool PRIVATE f3rt f3rt-runner mcp::mcp ZLIB::ZLIB)
-    target_compile_definitions(f3rt-tool PRIVATE F3RT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
-    if(F3RT_NETPLAY)
-        target_compile_definitions(f3rt-tool PRIVATE F3RT_NETPLAY=1)
-    endif()
-    if(F3_ROM_DIR)
-        target_compile_definitions(f3rt-tool PRIVATE F3RT_DEFAULT_ROM_DIR="${F3_ROM_DIR}")
-    endif()
-
+    add_executable(f3rt-tool tools/tool.c)
+    target_include_directories(f3rt-tool PRIVATE include)
     if(TARGET f3_recompiled)
-        target_link_libraries(f3rt-runner PRIVATE f3_recompiled)
         target_link_libraries(f3rt-tool PRIVATE f3_recompiled)
     endif()
+    target_link_libraries(f3rt-tool PRIVATE f3rt_abi)
 
-    add_executable(f3rt-replay runtime/replay.cpp)
-    target_link_libraries(f3rt-replay PRIVATE f3rt)
+    add_executable(f3rt-replay tools/replay.c)
+    target_link_libraries(f3rt-replay PRIVATE f3rt_abi)
 endif()
 
 # --- Frontend & GPU ---------------------------------------------------------
 
 if(F3_GENERATED_DIR)
-    add_executable(${F3_GAME_EXECUTABLE} runtime/frontend/frontend.cpp)
-    target_link_libraries(${F3_GAME_EXECUTABLE} PRIVATE f3rt f3_recompiled)
+    add_executable(${F3_GAME_EXECUTABLE} runtime/main.c "${F3_GENERATED_CONFIG_DIR}/build_identity.h")
+    target_link_libraries(${F3_GAME_EXECUTABLE} PRIVATE f3_recompiled f3rt_abi)
     target_compile_definitions(${F3_GAME_EXECUTABLE} PRIVATE
-        F3RT_GAME=1
+        F3RT_DEFAULT_SET="${F3_GAME}"
         F3RT_DEFAULT_ROM_DIR="${F3_ROM_DIR}"
     )
 endif()
@@ -285,6 +148,8 @@ if(F3RT_SDL AND F3RT_GPU)
             runtime/renderer/shaders/compile.py
             runtime/renderer/shaders/scene.glsl
             runtime/renderer/shaders/fullscreen.vert
+            runtime/renderer/shaders/egui.vert
+            runtime/renderer/shaders/egui.frag
             runtime/renderer/shaders/sprite.vert
             runtime/renderer/shaders/sprite.frag
             runtime/renderer/shaders/scene.frag
@@ -310,69 +175,26 @@ if(BUILD_TESTING)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_game_geometry_literals.cmake
     )
 
-    add_test(NAME f3rt-video-cargo-test
-        COMMAND ${CMAKE_COMMAND} -E env "CC=${CMAKE_C_COMPILER}" "CXX=${CMAKE_CXX_COMPILER}"
-            "RUSTFLAGS=-C linker=${CMAKE_CXX_COMPILER}" cargo test -p f3rt-video
-        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-    )
-
-    add_test(NAME f3rt-sprites-cargo-test
-        COMMAND ${CMAKE_COMMAND} -E env "CC=${CMAKE_C_COMPILER}" "CXX=${CMAKE_CXX_COMPILER}"
-            "RUSTFLAGS=-C linker=${CMAKE_CXX_COMPILER}" cargo test -p f3rt-sprites
-        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-    )
-
-    set(_f3rt_machine_test_features)
-    if(F3RT_TRACE_STACKED_SR)
-        list(APPEND _f3rt_machine_test_features --features trace_stacked_sr)
-    endif()
-    add_test(NAME f3rt-machine-cargo-test
-        COMMAND ${CMAKE_COMMAND} -E env "CC=${CMAKE_C_COMPILER}" "CXX=${CMAKE_CXX_COMPILER}"
-            "RUSTFLAGS=-C linker=${CMAKE_CXX_COMPILER}" cargo test -p f3rt-machine ${_f3rt_machine_test_features}
-        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-    )
-
-    add_test(NAME f3rt-frontend-cargo-test
-        COMMAND ${CMAKE_COMMAND} -E env "CC=${CMAKE_C_COMPILER}" "CXX=${CMAKE_CXX_COMPILER}"
-            "RUSTFLAGS=-C linker=${CMAKE_CXX_COMPILER}" cargo test -p f3rt-frontend
-        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-    )
-
-    include(GoogleTest)
-
-    if(F3RT_NETPLAY)
-        add_executable(f3-netplay-relay-test netplay/server/tests/relay_test.cpp)
-        target_link_libraries(f3-netplay-relay-test PRIVATE f3-netplay-relay GTest::gtest_main)
-        gtest_discover_tests(f3-netplay-relay-test TEST_PREFIX "netplay-relay.")
-    endif()
-
-    add_library(f3rt-test-support STATIC
-        runtime/tests/support.cpp
-    )
-    target_include_directories(f3rt-test-support PUBLIC runtime runtime/tests)
-    target_link_libraries(f3rt-test-support PUBLIC f3rt f3rt-runner GTest::gtest rapidcheck_gtest)
-    if(F3_ROM_DIR)
-        target_compile_definitions(f3rt-test-support PUBLIC F3RT_DEFAULT_ROM_DIR="${F3_ROM_DIR}")
-    endif()
-
-    set(_f3rt_test_areas video input input_script cpu sprites state bytes)
-    if(F3RT_NETPLAY)
-        list(APPEND _f3rt_test_areas netplay)
-    endif()
-    foreach(area IN LISTS _f3rt_test_areas)
-        file(GLOB GAME_AREA_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/games/${F3_GAME}/tests/${area}*.cpp")
-        add_executable(f3rt-test-${area} runtime/tests/${area}.cpp ${GAME_AREA_TEST_SOURCES})
-        target_link_libraries(f3rt-test-${area} PRIVATE f3rt-test-support GTest::gtest_main)
-        gtest_discover_tests(f3rt-test-${area} TEST_PREFIX "runtime-${area}.")
+    foreach(crate IN ITEMS video sprites machine frontend input rom fdp abi)
+        set(features "")
+        if(crate STREQUAL "machine" AND F3RT_TRACE_STACKED_SR)
+            set(features --features trace_stacked_sr)
+        elseif(crate STREQUAL "abi" AND F3RT_HOST_TOOLS)
+            set(features --features tools)
+        endif()
+        add_test(NAME f3rt-${crate}-cargo-test
+            COMMAND ${CMAKE_COMMAND} -E env "CC=${CMAKE_C_COMPILER}"
+                "F3RT_DEFAULT_SET=${F3_GAME}"
+                "F3_ENHANCEMENTS_RS=${F3_GENERATED_CONFIG_DIR}/enhancements.rs"
+                "F3_SPRITE_GROUPS_RS=${F3_SPRITE_GROUPS_RS}"
+                "F3RT_ROM_MANIFEST_RS=${F3_GENERATED_CONFIG_DIR}/rom_manifest.rs"
+                cargo test --locked -p f3rt-${crate} ${features}
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     endforeach()
 
-    if(F3RT_SDL AND F3RT_GPU)
-        target_compile_definitions(f3rt-test-video PRIVATE F3RT_GPU=1)
-    endif()
-    if(TARGET f3_recompiled)
-        target_link_libraries(f3rt-test-sprites PRIVATE f3_recompiled)
-    endif()
+endif()
 
+if(BUILD_TESTING AND F3RT_HOST_TOOLS)
     # MCP tests (f3recomp mcp, f3rt-tool mcp and the bridge between them) run as the Rust `mcp`
     # integration test of the f3recomp package. f3-mcp-smoke is ROM-free (protocol, tool list,
     # pre-init errors, bad init, fixture-game bridge errors) and runs wherever f3rt-tool is built;
@@ -389,7 +211,10 @@ if(BUILD_TESTING)
             ENVIRONMENT "F3RT_TOOL=$<TARGET_FILE:f3rt-tool>;F3RT_ROM_DIR=${F3_ROM_DIR};F3RT_TEST_GAME=${F3_GAME}")
     endif()
 
-    if(F3_ROM_DIR)
-        add_test(NAME sprite-groups COMMAND f3rt-test-sprites --gtest_filter=SpriteSystem.RomGroupCoverage)
+    if(TARGET f3_recompiled)
+        foreach(case IN ITEMS sprite-groups sprite-motion oracle lazy save-load indexed bench)
+            add_test(NAME runtime-${case} COMMAND f3rt-tool rom-test ${case})
+            set_tests_properties(runtime-${case} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:")
+        endforeach()
     endif()
 endif()

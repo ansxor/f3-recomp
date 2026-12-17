@@ -38,6 +38,8 @@ mod fallback {
     pub const SCENE_INTERP_FRAG: Shader = EMPTY;
     pub const ROTATE_FRAG: Shader = EMPTY;
     pub const POSTPROCESS_FRAG: Shader = EMPTY;
+    pub const EGUI_VERT: Shader = EMPTY;
+    pub const EGUI_FRAG: Shader = EMPTY;
 }
 
 #[cfg(not(f3_video_shaders))]

@@ -1,0 +1,15 @@
+[package]
+name = "f3rt-input"
+version = "0.1.0"
+edition = "2024"
+description = "Taito F3 local input mapping and host-only input scripts"
+
+[features]
+default = []
+fixture = []
+
+[dependencies]
+f3rt-machine = { path = "../f3rt-machine" }
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }

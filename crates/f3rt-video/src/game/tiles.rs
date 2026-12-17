@@ -40,8 +40,8 @@ pub struct GameTiles {
     columns: usize,
     cells_per_map: usize,
     maps: [[u32; MAX_PF_CELLS]; MAX_PF_MAPS],
-    /// bit r: map row r has a nonzero tile code.
-    row_used: [u32; MAX_PF_MAPS],
+    /// Bit r: map row r has a nonzero tile code. Direct cell edits invalidate that map's mask.
+    row_used: [Option<u32>; MAX_PF_MAPS],
     /// Raw RAM behind each decoded map.
     shadow: [RamShadowSlice; MAX_PF_MAPS],
     version: u64,
@@ -100,7 +100,7 @@ impl GameTiles {
             columns: video.pf_columns(),
             cells_per_map: video.pf_columns() * MAP_ROWS,
             maps: [[0; MAX_PF_CELLS]; MAX_PF_MAPS],
-            row_used: [0; MAX_PF_MAPS],
+            row_used: [Some(0); MAX_PF_MAPS],
             shadow: std::array::from_fn(|_| RamShadowSlice::new()),
             version: fresh_content_version(),
         }
@@ -110,7 +110,7 @@ impl GameTiles {
         for map in &mut self.maps {
             map.fill(0);
         }
-        self.row_used.fill(0);
+        self.row_used.fill(Some(0));
         self.touch();
     }
 
@@ -118,7 +118,6 @@ impl GameTiles {
     pub fn decode(&mut self, vram: &VideoRam<'_>) {
         let mut any = false;
         let stride = self.video.pf_layer_stride();
-        let columns = self.columns;
         let cells = self.cells_per_map;
         for layer in 0..self.video.map_count() {
             let base = OFFS_PLAYFIELDS + layer * stride;
@@ -135,14 +134,11 @@ impl GameTiles {
             }
             let mut used = 0u32;
             for row in 0..MAP_ROWS {
-                if self.maps[layer][row * columns..(row + 1) * columns]
-                    .iter()
-                    .any(|cell| *cell as u16 != 0)
-                {
+                if self.row_has_code(layer, row) {
                     used |= 1 << row;
                 }
             }
-            self.row_used[layer] = used;
+            self.row_used[layer] = Some(used);
         }
         if any {
             self.version = fresh_content_version();
@@ -217,7 +213,17 @@ impl GameTiles {
     /// `source_y` is the playfield source row (`ScenePlayfield::source_y`, 0..511), before
     /// global flip.
     pub fn row_used(&self, map: usize, source_y: u32) -> bool {
-        (self.row_used[map] >> ((source_y >> 4) & 31)) & 1 != 0
+        let row = ((source_y >> 4) & 31) as usize;
+        match self.row_used[map] {
+            Some(mask) => mask & (1 << row) != 0,
+            None => self.row_has_code(map, row),
+        }
+    }
+
+    fn row_has_code(&self, map: usize, row: usize) -> bool {
+        self.maps[map][row * self.columns..][..self.columns]
+            .iter()
+            .any(|cell| *cell as u16 != 0)
     }
 
     /// Raw cells of one layer (row-major columns x 32), for snapshot consumers.
@@ -227,6 +233,7 @@ impl GameTiles {
 
     pub fn cells_mut(&mut self, map: usize) -> &mut [u32] {
         self.touch();
+        self.row_used[map] = None;
         let cells = self.cells_per_map;
         &mut self.maps[map][..cells]
     }
@@ -516,6 +523,15 @@ mod tests {
         sources.cell(OFFS_PLAYFIELDS, 6 * 64, 0xffff, 0);
         tiles.decode(&sources.vram());
         assert!(!tiles.row_used(0, 6 * 16));
+    }
+
+    #[test]
+    fn playfield_culling_follows_map_edits() {
+        let mut tiles = GameTiles::new(&extended());
+        tiles.cells_mut(0)[63] = 1;
+        assert!(tiles.row_used(0, 15));
+        tiles.cells_mut(0)[63] = 0xffff_0000;
+        assert!(!tiles.row_used(0, 15));
     }
 
     #[test]

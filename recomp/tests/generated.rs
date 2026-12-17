@@ -14,7 +14,7 @@ use f3recomp::base::output;
 use f3recomp::base::pc::{PcMap, PcSet};
 use f3recomp::config::exclusion::Exclusion;
 use f3recomp::config::game::Game;
-use f3recomp::config::profile::{Profile, RecordKind, Region};
+use f3recomp::config::profile::Profile;
 use f3recomp::config::{Config, EmitUnit, Register};
 use f3recomp::discover::code_space::CodeSpace;
 use f3recomp::discover::jump_table::{Evidence, JumpTable};
@@ -458,60 +458,6 @@ fn excluded_ranges_and_tier_complements() {
         };
         execute(&options, "excluded", &spec);
     }
-}
-
-#[test]
-fn persistence_across_cwd_changes() {
-    let scratch = tempfile::tempdir().unwrap();
-    let dir = scratch.path();
-    let root = process::repo_root();
-    let exe = dir.join("persistence");
-    let runtime = root.join("runtime");
-    process::run(
-        "g++",
-        &[
-            "-std=c++20".to_string(),
-            "-O2".to_string(),
-            "-Wall".to_string(),
-            "-Wextra".to_string(),
-            "-Werror".to_string(),
-            "-DF3_PROFILE_INSTRUMENT=1".to_string(),
-            "-I".to_string(),
-            root.join("include").display().to_string(),
-            "-I".to_string(),
-            runtime.display().to_string(),
-            process::tests_dir()
-                .join("generated/persistence.cpp")
-                .display()
-                .to_string(),
-            runtime.join("debug/profile.cpp").display().to_string(),
-            "-o".to_string(),
-            exe.display().to_string(),
-        ],
-        None,
-        None,
-    );
-    process::run(
-        exe.to_str().unwrap(),
-        &[dir.display().to_string()],
-        None,
-        None,
-    );
-    assert!(
-        !dir.join("moved/profiles/run.profile").exists(),
-        "no profile under the temporary cwd"
-    );
-    let profile = Profile::load(dir.join("profiles/run.profile")).unwrap();
-    let crc = Image::new(0, vec![0x4e, 0x71]).crc32();
-    let hits = |region: Region, pc: u32, count: u64| {
-        assert_eq!(
-            profile.count(RecordKind::Hit, region, crc, pc),
-            Some(count),
-            "persisted hits"
-        );
-    };
-    hits(Region::Main, 0, 9);
-    hits(Region::Sound, 0xc00000, 4);
 }
 
 #[test]

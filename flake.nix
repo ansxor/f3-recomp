@@ -14,17 +14,7 @@
         let gh = owner: repo: rev: hash: extra:
           pkgs.fetchFromGitHub ({ inherit owner repo rev hash; } // extra);
         in {
-          yyjson = gh "ibireme" "yyjson" "0.12.0" "sha256-1CYnEgUMUc7eqdkv6M/KyL/MdVQBMov9HgLCycF6++w=" { };
-          cpp_yyjson = gh "yosh-matsuda" "cpp-yyjson" "v1.1.0" "sha256-5mssdkHHYsSd4Wz6bjKDGLhEUD2bRYf5bw/jHK+yXuA=" { };
-          httplib = gh "yhirose" "cpp-httplib" "v0.51.0" "sha256-7vifeaLAlNioumol+fUkIUO93MFxVNOY6AGZkUJVYy8=" { };
           Corrosion = gh "corrosion-rs" "corrosion" "v0.6.1" "sha256-ppuDNObfKhneD9AlnPAvyCRHKW3BidXKglD1j/LE9CM=" { };
-          rapidcheck = gh "emil-e" "rapidcheck" "ff6af6fc683159deb51c543b065eba14dfcf329b"
-            "sha256-Ixz5RpY0n8Un/Pv4XoTfbs40+70iyMbkQUjDqoLaWOg=" { };
-          nlohmann_json = gh "nlohmann" "json" "v3.12.0" "sha256-cECvDOLxgX7Q9R3IE86Hj9JJUxraDQvhoyPDF03B2CY=" { };
-          mcp_cpp = gh "Neumann-Labs" "mcp-cpp" "57be64093a2241b58d01292d096b266fc6a52ec8"
-            "sha256-1iBxSFWQ0xvXekztS0omgd1bljv524gHAcva25NDIyU=" { };
-          Yojimbo = gh "mas-bandwidth" "yojimbo" "272153a10f32135bb44bb60e7467072baf48f762"
-            "sha256-C7KepsbRlBMIIV2w7O3wZpzjgtdzgIo/c+dYGpucOi0=" { fetchSubmodules = true; };
         };
 
       toolchain = pkgs: rec {
@@ -45,7 +35,7 @@
           exec "$@"
         '';
 
-        libs = [ pkgs.sdl3 pkgs.zlib pkgs.gtest pkgs.nlohmann_json ];
+        libs = [ pkgs.sdl3 ];
 
         # The Rust recompiler (recomp/, package f3recomp), which CMake builds with Cargo at configure time.
         tools = [ pkgs.cmake pkgs.ninja pkgs.pkg-config pkgs.glslang pkgs.spirv-cross pkgs.git pkgs.cargo pkgs.rustc ];

@@ -1,4 +1,4 @@
-//! `include/f3rt/machine.hpp` and `runtime/machine.cpp`: the Taito F3 machine.
+//! The Taito F3 machine.
 //!
 //! Device time is counted in 16 MHz main-clock ticks. It advances only at device events (vblank,
 //! IRQ3), never per CPU instruction: the main CPU is modelled as infinitely fast and runs until it
@@ -27,7 +27,7 @@ use f3rt_video::game::{GameVideo, SpriteEnhancements, VideoRam, VideoStage};
 
 use crate::cpu_abi::{F3Block, F3BlockFn, F3Cpu, f3_cc_flush, f3_set_sr};
 use crate::crc32::crc32;
-use crate::ffi::{OwnedCpu, OwnedMachineState, ProbeHook, ScanoutHook, SnapshotSlot};
+use crate::ffi::{OwnedCpu, OwnedMachineState, SnapshotSlot};
 use crate::memory_map::*;
 use crate::state_io::{
     CANONICAL_F3CPU_BYTES, CANONICAL_MACHINE_CLOCKS_BYTES, CanonicalF3Cpu, CanonicalMachineClocks,
@@ -165,8 +165,6 @@ impl StackedSrBits {
     }
 }
 
-/// `f3rt::Machine`'s state. `Machine` boxes this so `cpu.runtime` and the direct memory windows can
-/// point at it for the machine's lifetime.
 /// Outcome of preparing one dispatch step: either finished or ready to invoke a generated C block
 /// after releasing the short `&mut MachineState` borrow.
 pub(crate) enum DispatchStep {
@@ -174,6 +172,9 @@ pub(crate) enum DispatchStep {
     Execute(F3BlockFn),
 }
 
+type Scanout = dyn FnMut(&GraphicsAssets, &[u8], &[u8], &[u8], &mut [u32]) + Send;
+
+/// Boxed so `cpu.runtime` and direct memory windows stay valid when the machine moves.
 pub struct MachineState {
     pub cpu: OwnedCpu,
     pub ram: Box<AlignedRam>,
@@ -187,18 +188,14 @@ pub struct MachineState {
     pub roms: MachineConfig,
     pub graphics_assets: GraphicsAssets,
     /// Tool-only scanout at VBSTART, when no `GameVideo` is installed.
-    pub inspect_scanout: Option<ScanoutHook>,
+    pub inspect_scanout: Option<Box<Scanout>>,
     /// Render-only sprite group and behaviour tracking; null = feature off. Never serialized.
     pub sprites: Option<SpriteGroupTracker>,
-    sprites_generation: u64,
     /// Host-only per-slot writer attribution (one PC per 16-byte sprite RAM entry); never serialized.
     pub sprite_writers: Option<Box<[u32; 0x1000]>>,
     pub game_video: Option<GameVideo>,
-    video_generation: u64,
-    /// External capture slot installed by the C++ `GameVideo::set_snapshot_target`, or null.
     pub snapshot_target: Option<SnapshotSlot>,
-    /// Pipeline-stage probe installed by the C++ `GameVideo::set_probe`, or null.
-    pub video_probe: Option<ProbeHook>,
+    pub video_probe: Option<Box<dyn FnMut(VideoStage) + Send>>,
     pub sound_bankswitch: bool,
     pub inputs: [u32; 6],
     /// EEPROMIN: service/test, four coins, active low.
@@ -357,10 +354,8 @@ impl Machine {
             graphics_assets,
             inspect_scanout: None,
             sprites: None,
-            sprites_generation: 0,
             sprite_writers: None,
             game_video: None,
-            video_generation: 0,
             snapshot_target: None,
             video_probe: None,
             sound_bankswitch,
@@ -417,7 +412,7 @@ impl MachineState {
 
     /// Observing native scanout materializes a retained GPU-presented frame.
     pub fn native_pixels(&mut self) -> &[u32] {
-        let capture = self.snapshot_target.as_ref().and_then(SnapshotSlot::get);
+        let capture = self.snapshot_target.as_ref().map(SnapshotSlot::get);
         if let Some(video) = self.game_video.as_mut() {
             video.materialize_native_from(&self.graphics_assets, capture);
             let source = video.native_pixels();
@@ -427,27 +422,14 @@ impl MachineState {
         &self.pixels
     }
 
-    /// Install (or replace) the game video and return its registration token.
     pub fn install_game_video(
         &mut self,
         video: VideoConfig,
         enhancements: Option<Box<dyn SpriteEnhancements>>,
-    ) -> u64 {
+    ) {
         let mut game = GameVideo::new(&video, enhancements);
         game.reset(&self.graphics_assets);
         self.game_video = Some(game);
-        self.snapshot_target = None;
-        self.video_probe = None;
-        self.video_generation = self.video_generation.wrapping_add(1).max(1);
-        self.video_generation
-    }
-
-    /// Clear the installed game video if `token` matches the active registration (or `0` to force).
-    pub fn clear_game_video(&mut self, token: u64) {
-        if token != 0 && self.video_generation != token {
-            return;
-        }
-        self.game_video = None;
         self.snapshot_target = None;
         self.video_probe = None;
     }
@@ -462,13 +444,6 @@ impl MachineState {
     /// Render one frame now (`GameVideo::render_frame`).
     pub fn render_frame_now(&mut self) {
         self.render_game_frame();
-    }
-
-    /// Pointer to the installed game video for the host façade, or null.
-    pub fn game_video_handle(&mut self) -> usize {
-        self.game_video
-            .as_mut()
-            .map_or(0, |video| (&raw mut *video) as usize)
     }
 
     pub fn enable_sprite_writers(&mut self) {
@@ -488,22 +463,12 @@ impl MachineState {
         writes: &[SpriteGroupWrite],
         resets: &[SpriteGroupReset],
         full_detail: bool,
-    ) -> u64 {
+    ) {
         let mut tracker = SpriteGroupTracker::new(SpriteGroupTable { writes, resets });
         if full_detail {
             tracker.enable_commandw_full_detail();
         }
         self.sprites = Some(tracker);
-        self.sprites_generation = self.sprites_generation.wrapping_add(1).max(1);
-        self.sprites_generation
-    }
-
-    /// Detach the installed sprite tracker if `token` matches the active registration (or `0`).
-    pub fn clear_sprite_tracker(&mut self, token: u64) {
-        if token != 0 && self.sprites_generation != token {
-            return;
-        }
-        self.sprites = None;
     }
 
     pub fn enable_sprite_commandw_full_detail(&mut self) {
@@ -531,10 +496,8 @@ impl MachineState {
     }
 
     pub fn raster_time(&self, pixels: u64) -> u64 {
-        pixels
-            .wrapping_mul(u64::from(MAIN_CLOCK))
-            .wrapping_add(u64::from(PIXEL_CLOCK) - 1)
-            / u64::from(PIXEL_CLOCK)
+        let scaled = u128::from(pixels) * u128::from(MAIN_CLOCK);
+        scaled.div_ceil(u128::from(PIXEL_CLOCK)) as u64
     }
 
     pub fn bind_cpu_windows(&mut self) {
@@ -835,7 +798,8 @@ impl MachineState {
             if self.game_video.is_some() {
                 self.render_game_frame();
             } else if let Some(scanout) = self.inspect_scanout.as_mut() {
-                scanout.call(
+                scanout(
+                    &self.graphics_assets,
                     &self.palette[..],
                     &self.graphics[..],
                     &self.control[..],
@@ -900,13 +864,7 @@ impl MachineState {
             .map(|tracker| SpriteGroupsView::new(tracker, &ram.0, &roms.main));
         let vram =
             VideoRam::with_palette(&graphics[..], control, frame.wrapping_add(1), &palette[..]);
-        let mut stage_cb = video_probe
-            .as_mut()
-            .map(|probe| move |stage: VideoStage| probe.call(stage));
-        let stage_cb = stage_cb
-            .as_mut()
-            .map(|callback| callback as &mut dyn FnMut(VideoStage));
-        let target = snapshot_target.as_mut().and_then(SnapshotSlot::get_mut);
+        let target = snapshot_target.as_mut().map(SnapshotSlot::get_mut);
         video.render_frame_with(
             &vram,
             graphics_assets,
@@ -915,7 +873,9 @@ impl MachineState {
                 enhancements: None,
                 groups,
             },
-            stage_cb,
+            video_probe
+                .as_deref_mut()
+                .map(|probe| probe as &mut dyn FnMut(VideoStage)),
             target,
         );
     }
@@ -1469,10 +1429,7 @@ impl MachineState {
             .load_state(&audio_bytes)
             .map_err(|_| "Invalid audio snapshot".to_owned())?;
 
-        let target = self
-            .snapshot_target
-            .as_mut()
-            .and_then(SnapshotSlot::get_mut);
+        let target = self.snapshot_target.as_mut().map(SnapshotSlot::get_mut);
         if let (Some(video), Some(bytes)) = (self.game_video.as_mut(), video_bytes) {
             video.set_native_pixels(&self.pixels);
             video.load_state(bytes, target)?;

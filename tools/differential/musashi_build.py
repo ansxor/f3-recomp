@@ -15,26 +15,11 @@ class MusashiBuildInfo(NamedTuple):
     library_path: Path
 
 
-CANDIDATE_SEARCH_PATHS = [
-    Path("runtime/third_party/musashi"),
-    Path("../runtime/runtime/third_party/musashi"),
-]
-
-
 def find_musashi_source(explicit_path: Path | str | None = None) -> Path:
-    if explicit_path:
-        path = Path(explicit_path).resolve()
-        if (path / "m68k.h").exists():
-            return path
-        raise FileNotFoundError(f"Specified Musashi path does not contain m68k.h: {path}")
-
-    # Check candidates
-    for candidate in CANDIDATE_SEARCH_PATHS:
-        resolved = candidate.resolve()
-        if (resolved / "m68k.h").exists():
-            return resolved
-
-    raise FileNotFoundError("Musashi source not found in candidate paths. Specify --musashi /path/to/musashi")
+    source = Path(explicit_path) if explicit_path else Path(__file__).parent / "third_party" / "musashi"
+    if not (source / "m68k.h").is_file():
+        raise FileNotFoundError(f"Musashi source does not contain m68k.h: {source}")
+    return source.resolve()
 
 
 def build_musashi(source_dir: Path, output_dir: Path, verbose: bool = False) -> MusashiBuildInfo:

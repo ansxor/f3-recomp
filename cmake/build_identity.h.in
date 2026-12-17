@@ -1,0 +1,3 @@
+#pragma once
+
+#define F3_BUILD_IDENTITY "@GAME_ID@:@F3_BUILD_HASH_HEX@"

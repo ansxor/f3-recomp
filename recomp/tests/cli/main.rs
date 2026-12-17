@@ -628,6 +628,23 @@ fn inspect() {
 }
 
 #[test]
+fn inspect_only_infers_a5_from_known_addresses() {
+    let mut fx = Fixture::new();
+    // MOVEA.L $410000,A5 loads an unknown pointer, not the address of its slot.
+    fx.rom[0x400..0x402].copy_from_slice(&0x2a79u16.to_be_bytes());
+    install_fixture(fx.dir.path(), &fx.rom);
+    let indirect = fx.json(&["inspect"], &["--json"]);
+    assert_eq!(field("a5", &indirect), &Value::Null);
+    assert_eq!(pcs(&xref(&fx, "410010")), [0x412]);
+
+    // LEA $1e(PC),A5; NOP
+    fx.rom[0x400..0x406].copy_from_slice(&words(&[0x4bfa, 0x001e, 0x4e71]));
+    install_fixture(fx.dir.path(), &fx.rom);
+    let relative = fx.json(&["inspect"], &["--json"]);
+    assert_eq!(int(field("a5", &relative)), 0x420);
+}
+
+#[test]
 fn inspect_options() {
     let fx = Fixture::new();
     let summary = fx.json(&["inspect"], &["--json", "--summary"]);
@@ -675,6 +692,25 @@ fn inspect_options() {
         &["inspect"],
         &["--profile-tiers", &path_str(&other)],
     );
+}
+
+#[test]
+fn inspect_saturates_routine_hits() {
+    let fx = Fixture::new();
+    let profile = fx.file("max.profile");
+    let mut text = fx.profile_text(&[(0x426, 1)]);
+    text.push_str(&format!(
+        "hit main {:08x} 00000420 {}\n",
+        fx.crc(),
+        u64::MAX
+    ));
+    write_file(&profile, text);
+    let report = fx.json(
+        &["inspect"],
+        &["--json", "--profile-tiers", &path_str(&profile)],
+    );
+    let leaf = routine(&report, 0x420);
+    assert_eq!(int(field("hits", leaf)), i64::MAX);
 }
 
 #[test]
@@ -772,6 +808,17 @@ fn xref_targets() {
 }
 
 #[test]
+fn xref_distinguishes_hex_ranges_from_a5_offsets() {
+    let fx = Fixture::new();
+    let range = xref(&fx, "a50000-a5ffff");
+    assert_eq!(
+        range["match"],
+        json!({"kind":"range", "start":0xa50000, "end":0xa5ffff})
+    );
+    assert_eq!(xref(&fx, "a5-10")["match"]["offset"], -16);
+}
+
+#[test]
 fn xref_roles() {
     let fx = Fixture::new();
     let roles = |target: &str, role: &str| -> Vec<String> {
@@ -800,6 +847,20 @@ fn xref_roles() {
         "unknown --role",
         &["xref"],
         &["--target", "io", "--role", "bogus"],
+    );
+}
+
+#[test]
+fn xref_matches_each_byte_across_work_ram_mirrors() {
+    let fx = Fixture::new();
+    assert_eq!(
+        pcs(&xref(&fx, "41ffff-430010")),
+        [0x400, 0x412, 0x420, 0x426]
+    );
+    // The word at $10(A5) spans $41ffff and $420000, aliasing $400000.
+    assert_eq!(
+        pcs(&xref_with(&fx, "400000", &["--a5", "41ffef"])),
+        [0x420, 0x426]
     );
 }
 
@@ -923,6 +984,19 @@ fn flow_json() {
         &[0x434],
         unresolved_pcs(&own),
     );
+}
+
+#[test]
+fn flow_marks_repeated_callees_at_the_depth_limit() {
+    let mut fx = Fixture::new();
+    // Redirect the second call to the same routine as the first.
+    fx.rom[0x41a..0x41e].copy_from_slice(&0x420u32.to_be_bytes());
+    install_fixture(fx.dir.path(), &fx.rom);
+    let tree = flow_with(&fx, "reset", &["--depth", "1"]);
+    assert_eq!(routines(&tree, "callees"), [0x420, 0x420]);
+    let edges = items(field("callees", &tree));
+    assert_eq!(field("repeated", &edges[0]), &json!(false));
+    assert_eq!(field("repeated", &edges[1]), &json!(true));
 }
 
 #[test]

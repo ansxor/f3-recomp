@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use crate::config_file::{read_config, write_config_atomic};
-use crate::input::{LOCAL_CONTROL_COUNT, LOCAL_PLAYER_COUNT, LocalInputWord};
+use f3rt_input::input::{LOCAL_CONTROL_COUNT, LOCAL_PLAYER_COUNT, LocalInputWord};
 
 /// SDL3 constants the frontend persists and matches. Values follow `<SDL3/SDL_scancode.h>`,
 /// `<SDL3/SDL_gamepad.h>`, `<SDL3/SDL_events.h>` and `<SDL3/SDL_keycode.h>`.
@@ -206,9 +206,6 @@ pub struct FrontendSettings {
     pub boot_cache: bool,
     pub motion_interp: bool,
     pub profiles: [InputProfile; LOCAL_PLAYER_COUNT],
-    pub netplay_server: String,
-    pub netplay_name: String,
-    pub netplay_delay: u8,
 }
 
 impl Default for FrontendSettings {
@@ -254,9 +251,6 @@ impl Default for FrontendSettings {
             boot_cache: false,
             motion_interp: false,
             profiles: [InputProfile::default(); LOCAL_PLAYER_COUNT],
-            netplay_server: "127.0.0.1:7845".to_owned(),
-            netplay_name: "Player".to_owned(),
-            netplay_delay: 2,
         };
         for (control, key) in settings.profiles[0].controls.iter_mut().zip(P1) {
             control.key = key;
@@ -339,16 +333,6 @@ fn valid(settings: &FrontendSettings) -> bool {
     {
         return false;
     }
-    if settings.netplay_server.is_empty()
-        || settings.netplay_server.len() > 256
-        || settings.netplay_server.contains(['\r', '\n'])
-        || settings.netplay_name.is_empty()
-        || settings.netplay_name.len() > 24
-        || settings.netplay_name.contains(['\r', '\n'])
-        || !(1..=8).contains(&settings.netplay_delay)
-    {
-        return false;
-    }
     if !choice(&settings.postprocess, &["off", "crt", "user"])
         || settings.user_shader.len() > 1000
         || settings.user_shader.contains(['\r', '\n'])
@@ -421,14 +405,6 @@ fn apply_pair(settings: &mut FrontendSettings, key: &str, value: &str) -> Result
             } else {
                 settings.boot_cache = value == "on";
             }
-        }
-        "netplay_server" => settings.netplay_server = value.to_owned(),
-        "netplay_name" => settings.netplay_name = value.to_owned(),
-        "netplay_delay" => {
-            if !integer(value, &mut number) || !(1..=8).contains(&number) {
-                return Err("Invalid netplay delay".to_owned());
-            }
-            settings.netplay_delay = number as u8;
         }
         "border" => {
             if !integer(value, &mut number) || number < 0 {
@@ -517,7 +493,7 @@ pub fn save_frontend_settings(path: &str, settings: &FrontendSettings, error: &m
         return false;
     }
     let mut text = String::new();
-    text.push_str("# f3rt settings, Dear ImGui frontend\n");
+    text.push_str("# f3rt settings\n");
     text.push_str(&format!("scale={}\n", settings.video_scale));
     text.push_str(&format!("border={}\n", settings.border));
     text.push_str(&format!("filter={}\n", settings.filter));
@@ -535,9 +511,6 @@ pub fn save_frontend_settings(path: &str, settings: &FrontendSettings, error: &m
         if settings.fast_boot { "on" } else { "off" },
         if settings.boot_cache { "on" } else { "off" }
     ));
-    text.push_str(&format!("netplay_server={}\n", settings.netplay_server));
-    text.push_str(&format!("netplay_name={}\n", settings.netplay_name));
-    text.push_str(&format!("netplay_delay={}\n", settings.netplay_delay));
     for (player, profile) in settings.profiles.iter().enumerate() {
         text.push_str(&format!("device{player}={}\n", profile.device_slot));
         for (control, binding) in profile.controls.iter().enumerate() {
@@ -952,9 +925,6 @@ mod tests {
             && a.boot_cache == b.boot_cache
             && a.motion_interp == b.motion_interp
             && a.profiles == b.profiles
-            && a.netplay_server == b.netplay_server
-            && a.netplay_name == b.netplay_name
-            && a.netplay_delay == b.netplay_delay
     }
 
     const P1_KEYS: [i32; LOCAL_CONTROL_COUNT] = [

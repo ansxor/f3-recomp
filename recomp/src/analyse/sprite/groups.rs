@@ -1,10 +1,11 @@
 //! The sprite group tables derived from the provenance trace, and their
-//! renderings (C++ header, decision rows, JSON).
+//! renderings (native Rust table, decision rows, JSON).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use crate::analyse::sprite::value::{Field, Fields, hex, register_name};
+use crate::base::json::{self, Json};
 use crate::base::pc::Pc;
 use crate::base::quoted;
 
@@ -190,37 +191,17 @@ impl Groups {
             .map(|(_, count)| *count)
     }
 
-    pub fn render_hpp(&self) -> String {
-        let mut out = String::with_capacity(1024);
-        out.push_str("/* Generated from user-supplied ROM. Do not commit. */\n");
-        out.push_str("#pragma once\n#include <span>\n#include \"f3rt/sprite_group.hpp\"\n");
-        out.push_str("namespace f3rt::sprite_groups {\n");
-        fn array<T>(
-            out: &mut String,
-            name: &str,
-            typ: &str,
-            rows: &[T],
-            row: impl Fn(&mut String, &T),
-        ) -> String {
-            if rows.is_empty() {
-                return format!("std::span<const {typ}>{{}}");
-            }
-            let _ = writeln!(out, "inline constexpr {typ} {name}[] = {{");
-            for item in rows {
-                row(out, item);
-            }
-            out.push_str("};\n");
-            format!("std::span<const {typ}>({name})")
-        }
-        let writes = array(
-            &mut out,
-            "writes",
-            "SpriteGroupWrite",
-            &self.writers,
-            |out, writer| {
+    /// Native Rust table consumed by `f3rt_sprites::config`.
+    pub fn render_rs(&self) -> String {
+        let mut out = String::from("// Generated from user-supplied ROM. Do not commit.\n");
+        if self.writers.is_empty() {
+            out.push_str("pub const WRITES: &[crate::groups::SpriteGroupWrite] = &[];\n");
+        } else {
+            out.push_str("pub const WRITES: &[crate::groups::SpriteGroupWrite] = &[\n");
+            for writer in &self.writers {
                 let _ = writeln!(
                     out,
-                    "    {{0x{:08x}u, {}u, {}u, {}u, {}u, 0x{:0>4}u, 0x{:0>4}u}},",
+                    "    crate::groups::SpriteGroupWrite {{ pc: 0x{:08x}, base: {}, lane: {}, group_class: {}, shift: {}, x_offset: 0x{:0>4}, y_offset: 0x{:0>4} }},",
                     writer.pc,
                     writer.base,
                     writer.lane.bits(),
@@ -229,28 +210,24 @@ impl Groups {
                     hex(writer.x_offset),
                     hex(writer.y_offset)
                 );
-            },
-        );
-        let resets = array(
-            &mut out,
-            "resets",
-            "SpriteGroupReset",
-            &self.resets,
-            |out, reset| {
+            }
+            out.push_str("];\n");
+        }
+        if self.resets.is_empty() {
+            out.push_str("pub const RESETS: &[crate::groups::SpriteGroupReset] = &[];\n");
+        } else {
+            out.push_str("pub const RESETS: &[crate::groups::SpriteGroupReset] = &[\n");
+            for reset in &self.resets {
                 let _ = writeln!(
                     out,
-                    "    {{0x{:08x}u, {}u, 0u, 0x{:0>4}u}},",
+                    "    crate::groups::SpriteGroupReset {{ pc: 0x{:08x}, base: {}, offset: 0x{:0>4} }},",
                     reset.pc,
                     reset.base,
                     hex(reset.offset)
                 );
-            },
-        );
-        let _ = writeln!(
-            out,
-            "inline constexpr SpriteGroupTable table{{{writes}, {resets}}};"
-        );
-        out.push_str("} // namespace f3rt::sprite_groups\n");
+            }
+            out.push_str("];\n");
+        }
         out
     }
 
@@ -386,4 +363,109 @@ impl Groups {
         out.push('\n');
         out
     }
+}
+
+fn json_number(value: &Json) -> Option<i64> {
+    value
+        .as_i64()
+        .or_else(|| value.as_u64().and_then(|value| i64::try_from(value).ok()))
+}
+
+fn json_pc(value: &Json) -> Option<u32> {
+    match value {
+        Json::String(text) => text
+            .strip_prefix("0x")
+            .and_then(|digits| u32::from_str_radix(digits, 16).ok()),
+        _ => json_number(value).and_then(|value| u32::try_from(value).ok()),
+    }
+}
+
+fn json_field<'a>(item: &'a Json, key: &str) -> std::result::Result<&'a Json, String> {
+    json::member(item, key).ok_or_else(|| format!("sprite_groups.json: missing '{key}'"))
+}
+
+/// Rebuild the sprite group table from a previously emitted `sprite_groups.json`.
+pub fn groups_from_json(text: &str) -> std::result::Result<Groups, String> {
+    let root = json::parse(text)?;
+    let array = |key: &str| -> std::result::Result<&[Json], String> {
+        json::member(&root, key)
+            .and_then(Json::as_array)
+            .map(Vec::as_slice)
+            .ok_or_else(|| format!("sprite_groups.json: missing array '{key}'"))
+    };
+    let writers = array("writes")?
+        .iter()
+        .map(|item| {
+            let pc = json_pc(json_field(item, "pc")?)
+                .ok_or_else(|| "sprite_groups.json: invalid writer pc".to_string())?;
+            let base = json_number(json_field(item, "base")?)
+                .and_then(|value| u8::try_from(value).ok())
+                .ok_or_else(|| format!("sprite_groups.json: invalid writer base at 0x{pc:06x}"))?;
+            let lane = match json_number(json_field(item, "lane")?) {
+                Some(1) => Lane::X,
+                Some(2) => Lane::Y,
+                Some(3) => Lane::XY,
+                _ => {
+                    return Err(format!(
+                        "sprite_groups.json: invalid writer lane at 0x{pc:06x}"
+                    ));
+                }
+            };
+            let group_class = json_number(json_field(item, "group_class")?)
+                .and_then(|value| u32::try_from(value).ok())
+                .ok_or_else(|| format!("sprite_groups.json: invalid group_class at 0x{pc:06x}"))?;
+            let x_offset = json_number(json_field(item, "x_offset")?)
+                .ok_or_else(|| format!("sprite_groups.json: invalid x_offset at 0x{pc:06x}"))?;
+            let y_offset = json_number(json_field(item, "y_offset")?)
+                .ok_or_else(|| format!("sprite_groups.json: invalid y_offset at 0x{pc:06x}"))?;
+            Ok(Writer {
+                pc,
+                cursor_reg: base,
+                base,
+                lane,
+                x_offset,
+                y_offset,
+                group_class,
+                rigid: false,
+                root_offsets: Vec::new(),
+            })
+        })
+        .collect::<std::result::Result<Vec<_>, String>>()?;
+    let classifications = array("resets")?
+        .iter()
+        .map(|item| {
+            let pc = json_pc(json_field(item, "pc")?)
+                .ok_or_else(|| "sprite_groups.json: invalid reset pc".to_string())?;
+            let base = json_number(json_field(item, "base")?)
+                .and_then(|value| u8::try_from(value).ok())
+                .ok_or_else(|| format!("sprite_groups.json: invalid reset base at 0x{pc:06x}"))?;
+            let offset = json_number(json_field(item, "offset")?)
+                .ok_or_else(|| format!("sprite_groups.json: invalid reset offset at 0x{pc:06x}"))?;
+            Ok(Classification {
+                pc,
+                base,
+                offset,
+                kind: ClassificationKind::Reset,
+                instruction: String::new(),
+                evidence: String::new(),
+            })
+        })
+        .collect::<std::result::Result<Vec<_>, String>>()?;
+    let game_id = json::member(&root, "game")
+        .and_then(Json::as_str)
+        .unwrap_or("");
+    Ok(Groups::make(
+        game_id,
+        0,
+        0,
+        0,
+        writers,
+        Vec::new(),
+        classifications,
+    ))
+}
+
+/// Render the native Rust table from a previously emitted `sprite_groups.json`.
+pub fn render_rs_from_json(text: &str) -> std::result::Result<String, String> {
+    Ok(groups_from_json(text)?.render_rs())
 }

@@ -1,4 +1,4 @@
-//! `tools/commands/motion.cpp`: strict-native seeded temporal GPU motion proof.
+//! Strict-native seeded temporal GPU motion proof.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,6 +9,8 @@ use crate::sdl::{SdlSession, WindowSize};
 use crate::seeded_inputs::{ScheduleConfig, SeededScheduleInputSource};
 use crate::settings::sdl::scancode;
 use f3rt_machine::Machine;
+use f3rt_machine::crc32::crc32_pixels as hash;
+#[cfg(test)]
 use f3rt_machine::crc32::crc32_update;
 use f3rt_machine::machine::{FRAME_PIXELS, PIXEL_CLOCK};
 use f3rt_video::config::{GameVideoOptions, Geometry, VideoScaleMode};
@@ -26,9 +28,7 @@ macro_rules! require {
     };
 }
 
-/// The host facilities `motion` needs from a specific build. The C++ tool linked the recompiled
-/// game program, its generated sprite-group table and its runner helpers; this trait keeps the
-/// proof self-contained until those are ported in-tree.
+/// Generated program and sprite tables for the selected game.
 pub trait MotionHost {
     fn create_strict_machine(
         &self,
@@ -176,14 +176,6 @@ fn state(m: &mut Machine) -> Result<Vec<u8>, String> {
     let mut s = vec![0u8; m.state_size()];
     m.save_state(&mut s)?;
     Ok(s)
-}
-
-fn hash(pixels: &[u32]) -> u32 {
-    let mut crc = 0;
-    for pixel in pixels {
-        crc = crc32_update(crc, &pixel.to_le_bytes());
-    }
-    crc
 }
 
 #[cfg(test)]
@@ -1126,7 +1118,7 @@ fn run(o: &Options, host: &dyn MotionHost, sdl: &SdlSession) -> Result<(), Strin
     Ok(())
 }
 
-/// Entry point for `motion` (the C++ `cmd_motion`). Returns the process exit code.
+/// Returns the process exit code for `f3rt-tool motion`.
 pub fn cmd_motion(args: &[String], host: &dyn MotionHost) -> i32 {
     let json_flag = args.iter().any(|arg| arg == "--json");
     let outcome = (|| -> Result<(), String> {

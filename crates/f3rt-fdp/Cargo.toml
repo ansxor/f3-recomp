@@ -1,0 +1,11 @@
+[package]
+name = "f3rt-fdp"
+version = "0.1.0"
+edition = "2024"
+description = "Standalone TC0630FDP software renderer for configured Taito F3 games"
+
+[dependencies]
+f3rt-video = { path = "../f3rt-video" }
+
+[dev-dependencies]
+sha2 = "0.10"

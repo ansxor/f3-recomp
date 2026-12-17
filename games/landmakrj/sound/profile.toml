@@ -1,0 +1,5 @@
+set = "landmakrj"
+title = "Land Maker (Japan)"
+last_code = 0x5f
+request = 0x00308c
+selector_base_ptr = 0x40014c

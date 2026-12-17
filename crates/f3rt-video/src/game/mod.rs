@@ -1,6 +1,6 @@
 //! Decoded scanout scenes and the frame pipeline.
 
-pub(crate) mod clip;
+pub mod clip;
 pub mod enhancements;
 pub mod flicker_hold;
 pub mod full_detail;

@@ -34,6 +34,13 @@ pub fn crc32_update(mut crc: u32, bytes: &[u8]) -> u32 {
     !crc
 }
 
+/// CRC of the ARGB scanout in the same byte order as frame dumps.
+pub fn crc32_pixels(pixels: &[u32]) -> u32 {
+    pixels
+        .iter()
+        .fold(0, |crc, pixel| crc32_update(crc, &pixel.to_le_bytes()))
+}
+
 /// `crc32(0, data, len)`.
 pub fn crc32(bytes: &[u8]) -> u32 {
     crc32_update(0, bytes)

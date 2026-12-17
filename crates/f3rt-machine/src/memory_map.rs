@@ -1,9 +1,4 @@
-//! `include/f3rt/memory_map.hpp` as constants.
-
-// ============================================================================
-// Main CPU (68EC020) 24-bit bus map (Taito F3 motherboard).
-// *_END bounds are exclusive unless otherwise noted.
-// ============================================================================
+//! Main CPU (68EC020) 24-bit bus map. `*_END` bounds are exclusive unless noted.
 
 pub const ROM_BASE: u32 = 0x000000;
 /// Program ROM window, 2 MiB (1048576 words).

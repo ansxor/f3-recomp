@@ -1,13 +1,13 @@
-//! The only crate Corrosion links into the C++ runtime. Every `extern "C"` symbol the C++ shell calls
-//! is exported by one of the runtime crates below (declared in `include/f3rt/abi/*.h`); linking them
-//! here puts those `no_mangle` symbols into the single staticlib. Each staticlib carries its own copy
-//! of `std`, so exactly one is linked: the runtime crates are rlib dependencies of this one.
+//! A single static library supplies the generated program's C ABI and optional host-tool bindings.
 
 extern crate f3rt_audio;
 extern crate f3rt_eeprom;
-extern crate f3rt_machine;
 
+pub mod cpu;
 pub mod frontend;
-pub mod machine;
-pub mod sprites;
-pub mod video;
+pub mod profile;
+
+#[cfg(feature = "tools")]
+pub mod replay;
+#[cfg(feature = "tools")]
+mod tool;

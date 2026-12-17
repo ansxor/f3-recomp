@@ -5,13 +5,13 @@ use std::time::{Duration, Instant};
 
 use f3rt_frontend::audio_pacer::{AudioPacer, AudioPacerConfig};
 use f3rt_frontend::frame_slots::{FrameSlots, SLOT_COUNT};
-use f3rt_frontend::input::{LOCAL_INPUT_MASK, LocalInputWord, apply_local_inputs};
-use f3rt_frontend::input_script::InputScript;
 use f3rt_frontend::settings::{
     FrontendSettings, InputBinding, InputEvent, InputMapper, InputProfile, load_frontend_settings,
     save_frontend_settings, sdl::scancode,
 };
 use f3rt_frontend::state::{HEADER_SIZE, load_slot, save_slot};
+use f3rt_input::input::{LOCAL_INPUT_MASK, LocalInputWord, apply_local_inputs};
+use f3rt_input::input_script::InputScript;
 use f3rt_machine::{InputConfig, Machine, MachineConfig};
 use f3rt_video::{VideoConfig, game::SceneSnapshot};
 use proptest::prelude::*;
@@ -88,14 +88,12 @@ fn settings() -> impl Strategy<Value = FrontendSettings> {
             any::<(bool, bool, bool)>(),
         ),
         prop::collection::vec(profile, 4),
-        ("[a-z0-9.:=]{1,32}", "[ a-zA-Z0-9=é]{1,12}", 1u8..=8),
     )
         .prop_map(
             |(
                 (scale, border, linear, interpolation, fields, postprocess),
                 (user_shader, volume, (fast_boot, boot_cache, motion_interp)),
                 profiles,
-                (netplay_server, netplay_name, netplay_delay),
             )| FrontendSettings {
                 video_scale: ["1", "2", "3", "4", "auto", "auto-integer"][scale].to_owned(),
                 border,
@@ -110,9 +108,6 @@ fn settings() -> impl Strategy<Value = FrontendSettings> {
                 boot_cache,
                 motion_interp,
                 profiles: profiles.try_into().expect("4 generated profiles"),
-                netplay_server,
-                netplay_name,
-                netplay_delay,
             },
         )
 }
@@ -377,7 +372,7 @@ proptest! {
         let malformed = format!("border={}\n{bad}\n", (previous.border + 1) % 161);
         for (bytes, must_reject) in [
             (text.as_bytes(), false), (&serialized[..end], false), (malformed.as_bytes(), true),
-            (b"border=1\nnetplay_name=bad\rname\n".as_slice(), true),
+            (b"border=1\nuser_shader=bad\rname\n".as_slice(), true),
         ] {
             fs::write(&path, bytes).unwrap();
             let mut actual = previous.clone();
@@ -627,6 +622,40 @@ fn dial_word(count: i32) -> u32 {
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
+
+    #[test]
+    fn checksummed_rejections_preserve_buffered_audio(
+        events in 1usize..12,
+        drain in 0usize..512,
+        attempts in 1usize..4,
+        invalid in 128u8..=255,
+    ) {
+        let dir = TestDir::new();
+        let path = dir.0.join("slot");
+        let mut m = machine();
+        save_slot(&mut m, &path, 1, 0).unwrap();
+        let mut file = fs::read(&path).unwrap();
+        file[HEADER_SIZE + f3rt_machine::state_io::CANONICAL_F3CPU_CC_OP] = invalid;
+        let checksum = f3rt_machine::crc32::crc32(&file[HEADER_SIZE..]);
+        file[40..44].copy_from_slice(&checksum.to_be_bytes());
+        fs::write(&path, file).unwrap();
+
+        for _ in 0..events {
+            m.next_event();
+        }
+        let available = m.audio.available_frames();
+        prop_assert!(available > 0);
+        let drain = drain % available;
+        let mut pcm = vec![0; 2 * available];
+        prop_assert_eq!(m.audio_render(&mut pcm, drain), drain);
+        let frame = m.frame;
+        for _ in 0..attempts {
+            prop_assert!(load_slot(&mut m, &path, 1, 0).is_err());
+            prop_assert_eq!(m.frame, frame);
+            prop_assert_eq!(m.audio.available_frames(), available - drain);
+        }
+        prop_assert_eq!(m.audio_render(&mut pcm, available), available - drain);
+    }
 
     #[test]
     fn save_header_and_payload_corruption_is_atomic(

@@ -14,12 +14,12 @@ on:
       - 'Cargo.lock'
       - 'nix/**'
       - 'runtime/**'
+      - 'crates/**'
       - 'include/**'
       - 'games/**'
       - 'recomp/**'
       - 'tools/**'
       - 'tests/**'
-      - 'netplay/**'
       - '.github/workflows/tests.yml'
   pull_request:
     paths:
@@ -33,12 +33,12 @@ on:
       - 'Cargo.lock'
       - 'nix/**'
       - 'runtime/**'
+      - 'crates/**'
       - 'include/**'
       - 'games/**'
       - 'recomp/**'
       - 'tools/**'
       - 'tests/**'
-      - 'netplay/**'
       - '.github/workflows/tests.yml'
   workflow_dispatch:
 
@@ -62,10 +62,10 @@ jobs:
       - uses: cachix/install-nix-action@v31
       - name: Configure
         run: nix develop -c cmake -S . -B build -G Ninja -DF3_GAME=${{ matrix.game }} -DF3RT_SDL=OFF -DF3RT_GPU=OFF -DCMAKE_BUILD_TYPE=Release
-      - name: Build runtime unit tests
-        run: nix develop -c cmake --build build --target f3rt-test-video f3rt-test-input f3rt-test-input_script f3rt-test-bytes f3rt-test-cpu f3rt-test-sprites f3rt-test-state f3rt-test-netplay f3-netplay-server f3-netplay-relay-test f3rt-tool
+      - name: Build host tools
+        run: nix develop -c cmake --build build --target f3rt-tool f3rt-replay
       - name: Run runtime unit tests
-        run: nix develop -c ctest --test-dir build -R '^(runtime-|netplay-relay\.)' --output-on-failure
+        run: nix develop -c ctest --test-dir build -R '^(f3rt-.*-cargo-test|game-geometry-literals)$' --no-tests=error --output-on-failure
       - name: Run ROM-free MCP smoke tests
         run: nix develop -c ctest --test-dir build -R '^f3-mcp-smoke$' --no-tests=error --output-on-failure
 

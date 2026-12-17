@@ -328,7 +328,7 @@ impl Session {
         rom_dir: &str,
         profile: Option<&ProfileSource>,
         sprite_writers: Option<&str>,
-        sprite_header: Option<&str>,
+        sprite_rust_output: Option<&str>,
         sprite_stats: Option<&str>,
         sprite_only: bool,
     ) -> Result<(String, String)> {
@@ -345,7 +345,7 @@ impl Session {
             ProfileSource::Slim(_) => ProfileSel::Slim(file),
         });
         let tsv = report::decisions_tsv(
-            sprite_header,
+            sprite_rust_output,
             sprite_stats,
             &writers,
             selection,
@@ -473,10 +473,10 @@ impl Session {
 
 /// Merge profile files into `output`. Returns `{output, inputs, roms, ever_executed, cold_misses}`.
 pub fn profile_merge(output: &str, inputs: &[String]) -> Result<Value> {
-    let canonical = |path: &String| {
-        fs::canonicalize(path).map_or_else(|_| path.clone(), |real| real.display().to_string())
-    };
-    let mut paths: Vec<String> = inputs.iter().map(canonical).collect();
+    let mut paths: Vec<_> = inputs
+        .iter()
+        .map(|path| fs::canonicalize(path).unwrap_or_else(|_| path.into()))
+        .collect();
     paths.sort();
     let total = paths.len();
     paths.dedup();

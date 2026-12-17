@@ -1,18 +1,23 @@
-//! Taito F3 frontend runtime, settings, Dear ImGui overlay, and motion regression tool.
+//! Taito F3 frontend runtime, settings, egui overlay, and motion regression tool.
 
 pub mod audio_pacer;
 pub mod capture_io;
 pub mod config_file;
 pub mod fast_boot;
 pub mod frame_slots;
-pub mod input;
-pub mod input_script;
+pub mod oracle;
 pub mod seeded_inputs;
 pub mod settings;
 pub mod state;
 
 #[cfg(feature = "sdl")]
-mod imgui_sdl3;
+mod egui_cpu;
+#[cfg(feature = "gpu")]
+mod egui_gpu;
+#[cfg(feature = "sdl")]
+mod egui_input;
+#[cfg(feature = "sdl")]
+mod egui_sdl3;
 #[cfg(feature = "sdl")]
 mod sdl;
 #[cfg(feature = "sdl")]

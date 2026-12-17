@@ -158,19 +158,29 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Generate the sprite emit-unit headers.
+    /// Generate the C header for sprite emit units.
     SpriteUnits {
         #[arg(long, value_name = "FILE")]
         config: String,
         #[arg(long, value_name = "DIR")]
         output_dir: String,
     },
-    /// Generate the default enhancements header.
+    /// Generate the Rust enhancement table.
     Enhancements {
         #[arg(long, value_name = "FILE")]
         config: String,
         #[arg(long, value_name = "DIR")]
         output_dir: String,
+        /// Read sprite groups from a generated sprite_groups.json instead of the empty default.
+        #[arg(long, value_name = "FILE")]
+        groups_json: Option<String>,
+    },
+    /// Generate the native Rust sprite table from sprite_groups.json.
+    SpriteGroups {
+        #[arg(long, value_name = "FILE")]
+        json: String,
+        #[arg(long, value_name = "PATH")]
+        rust_output: String,
     },
     CheckGame {
         #[arg(value_name = "CONFIG")]
@@ -185,11 +195,7 @@ enum Command {
         #[arg(value_name = "CONFIG")]
         more_configs: Vec<String>,
         #[arg(long, value_name = "PATH")]
-        output: String,
-        #[arg(long, value_name = "GAME")]
-        game: Option<String>,
-        #[arg(long, value_name = "PATH")]
-        game_output: Option<String>,
+        rust_output: String,
     },
     /// Dump discovery, selection and sprite decisions.
     Decisions {
@@ -203,9 +209,9 @@ enum Command {
         /// Print only sprite decision rows.
         #[arg(long)]
         sprite_only: bool,
-        /// Write the generated sprite_groups.hpp to PATH.
+        /// Write the generated sprite_groups.rs to PATH.
         #[arg(long, value_name = "PATH")]
-        sprite_header: Option<String>,
+        sprite_rust_output: Option<String>,
         /// Write sprite trace counters as key/value TSV.
         #[arg(long, value_name = "PATH")]
         sprite_stats: Option<String>,
@@ -448,8 +454,8 @@ fn run_emit(args: EmitArgs) -> Result<()> {
     let generated = enhancements::of_config(selection.config(), groups)?.render();
     let summary = summary::of_layout(&layout, &analysis);
     sources.push((
-        "sprite_groups.hpp".to_string(),
-        groups.render_hpp().into_bytes(),
+        "sprite_groups.rs".to_string(),
+        groups.render_rs().into_bytes(),
     ));
     sources.push((
         "sprite_groups.json".to_string(),
@@ -470,36 +476,47 @@ fn run(command: Command) -> Result<()> {
             let files = EmitUnits::of_config(&Config::load(&config)?).render();
             output::write(output_dir, &files)
         }
-        Command::Enhancements { config, output_dir } => {
-            let files = enhancements::default(&Config::load(&config)?).render();
-            output::write(output_dir, &files)
+        Command::Enhancements {
+            config,
+            output_dir,
+            groups_json,
+        } => {
+            let config = Config::load(&config)?;
+            let spec = match groups_json {
+                Some(path) => {
+                    let text = std::fs::read_to_string(&path)
+                        .map_err(|error| Error::at(path.clone(), error.to_string()))?;
+                    let groups = f3recomp::analyse::sprite::groups::groups_from_json(&text)
+                        .map_err(|message| Error::at(path.clone(), message))?;
+                    enhancements::of_config(&config, &groups)?
+                }
+                None => enhancements::default(&config),
+            };
+            output::write(output_dir, &spec.render())
+        }
+        Command::SpriteGroups { json, rust_output } => {
+            let text = std::fs::read_to_string(&json)
+                .map_err(|error| Error::at(json.clone(), error.to_string()))?;
+            let rendered = f3recomp::analyse::sprite::groups::render_rs_from_json(&text)
+                .map_err(|message| Error::at(json.clone(), message))?;
+            output::write_file(rust_output, rendered)
         }
         Command::CheckGame { config, game } => Config::check_id(&config, &game),
         Command::CompileRoms {
             mut configs,
             more_configs,
-            output,
-            game,
-            game_output,
+            rust_output,
         } => {
-            if game.is_some() != game_output.is_some() {
-                return Err(Error::msg("--game and --game-output go together"));
-            }
             configs.extend(more_configs);
             let configs = Config::load_all(&configs)?;
-            let headers = RomManifest::of_configs(&configs)?.render(game.as_deref())?;
-            output::write_file(&output, &headers.manifest)?;
-            if let (Some(path), Some(contents)) = (game_output, headers.game_config) {
-                output::write_file(path, contents)?;
-            }
-            Ok(())
+            output::write_file(rust_output, RomManifest::of_configs(&configs)?.render())
         }
         Command::Decisions {
             game,
             profile,
             sprite_writers,
             sprite_only,
-            sprite_header,
+            sprite_rust_output,
             sprite_stats,
             json,
         } => {
@@ -509,7 +526,7 @@ fn run(command: Command) -> Result<()> {
                 &game.rom_dir,
                 profile.source()?.as_ref(),
                 sprite_writers.as_deref(),
-                sprite_header.as_deref(),
+                sprite_rust_output.as_deref(),
                 sprite_stats.as_deref(),
                 sprite_only,
             )?;

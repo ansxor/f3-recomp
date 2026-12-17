@@ -1,6 +1,6 @@
 # Musashi 68020 opcode descriptors, mask,match,legal (applied in order; later rows override).
 # Derived from m68kmake / upstream 313ebf1bd9f4d0d93341eb5ce21fd8a119e9dbdd.
-# Copyright 1998-2001 Karl Stenerud, MIT; see runtime/third_party/musashi/readme.txt.
+# Copyright 1998-2001 Karl Stenerud, MIT; see tools/differential/third_party/musashi/readme.txt.
 f000,a000,1
 f000,f000,1
 f100,7000,1

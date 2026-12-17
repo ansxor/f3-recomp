@@ -209,8 +209,10 @@ impl Profile {
     }
 
     pub fn load(path: impl AsRef<Path>) -> Result<Profile> {
-        let path = path.as_ref().to_string_lossy().into_owned();
-        let text = fs::read(&path).map_err(|error| Error::at(path.as_str(), error.to_string()))?;
+        let path = path.as_ref();
+        let text = fs::read(path)
+            .map_err(|error| Error::at(path.display().to_string(), error.to_string()))?;
+        let path = path.to_string_lossy();
         let text = String::from_utf8_lossy(&text);
         let mut lines = text.split('\n').collect::<Vec<_>>();
         if lines.last() == Some(&"") {
@@ -221,7 +223,7 @@ impl Profile {
             lines.next(),
             Some("F3-BLOCK-PROFILE 1" | "F3-BLOCK-PROFILE 1\r")
         ) {
-            fail!(where = &path, "unsupported block profile version");
+            fail!(where = path.as_ref(), "unsupported block profile version");
         }
         let mut profile = Profile::default();
         let mut pending = Vec::new();

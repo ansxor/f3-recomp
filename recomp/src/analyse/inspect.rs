@@ -24,7 +24,7 @@ use crate::fail;
 use crate::m68k::decode::{self, Decoded, MameDefault, Reason};
 use crate::m68k::flow::{Escape, Flow};
 use crate::m68k::format::{self, Reference, Role};
-use crate::m68k::insn::{Ea, Insn, Op, Size, op_name};
+use crate::m68k::insn::{Ea, Insn, Op, Size, op_name, static_address};
 
 // ---- addresses ----
 
@@ -72,16 +72,6 @@ pub const REGIONS: &[(&str, u32, u32)] = &[
     ("shared", 0xc00000, 0xc00800),
     ("sound-reset", 0xc80000, 0xc80104),
 ];
-
-/// Work RAM is 128 KiB mirrored across 0x400000..0x43ffff.
-fn canonical(address: i64) -> i64 {
-    let address = address & 0xffff_ffff;
-    if (0x400000..0x440000).contains(&address) {
-        0x400000 + ((address - 0x400000) & 0x1ffff)
-    } else {
-        address
-    }
-}
 
 // ---- raw reads ----
 
@@ -533,13 +523,13 @@ fn detect_a5(program: &Program, live: &PcSet) -> Vec<(i64, i64)> {
     let mut counts: BTreeMap<i64, i64> = BTreeMap::new();
     for pc in live {
         let value = match program.insn(*pc).map(|insn| &insn.op) {
-            Some(Op::Lea(Ea::Absolute(value), 5))
-            | Some(Op::Movea(Size::Long, Ea::Absolute(value), 5)) => i64::from(*value),
-            Some(Op::Lea(Ea::Immediate(value), 5))
-            | Some(Op::Movea(Size::Long, Ea::Immediate(value), 5)) => *value,
-            _ => continue,
+            Some(Op::Lea(ea, 5)) => static_address(ea),
+            Some(Op::Movea(Size::Long, Ea::Immediate(value), 5)) => Some(*value as u32),
+            _ => None,
         };
-        *counts.entry(value & 0xffff_ffff).or_insert(0) += 1;
+        if let Some(value) = value {
+            *counts.entry(i64::from(value)).or_insert(0) += 1;
+        }
     }
     let mut candidates: Vec<(i64, i64)> = counts.into_iter().collect();
     candidates.sort_by(|(a, count_a), (b, count_b)| count_b.cmp(count_a).then(a.cmp(b)));
@@ -831,7 +821,7 @@ impl Analysis {
             .pcs
             .iter()
             .filter_map(|pc| self.hits(*pc))
-            .fold(0u64, u64::wrapping_add);
+            .fold(0u64, u64::saturating_add);
         let mut fields = Map::new();
         fields.insert("entry".into(), routine.entry.into());
         fields.insert("name".into(), routine_name(routine.entry).into());
@@ -1099,7 +1089,6 @@ impl Analysis {
         }
         if let Some(split) = compact.find('-')
             && split > 0
-            && !compact.starts_with("a5")
         {
             let lo = i64::from(parse_address(&compact[..split])?);
             let hi = i64::from(parse_address(&compact[split + 1..])?);
@@ -1180,14 +1169,7 @@ impl Analysis {
         fields
     }
 
-    fn tree(
-        &self,
-        remaining: i64,
-        entry: Pc,
-        seen: &mut BTreeSet<Pc>,
-        shown: &mut Vec<Pc>,
-    ) -> Vec<Value> {
-        seen.insert(entry);
+    fn tree(&self, remaining: i64, entry: Pc, seen: &mut BTreeSet<Pc>) -> Vec<Value> {
         let mut out = Vec::new();
         for edge in self
             .callees
@@ -1195,14 +1177,11 @@ impl Analysis {
             .map(Vec::as_slice)
             .unwrap_or_default()
         {
-            let repeated = seen.contains(&edge.dst);
-            if !repeated {
-                shown.push(edge.dst);
-            }
+            let repeated = !seen.insert(edge.dst);
             let children = if repeated || remaining <= 1 {
                 Vec::new()
             } else {
-                self.tree(remaining - 1, edge.dst, seen, shown)
+                self.tree(remaining - 1, edge.dst, seen)
             };
             let mut fields = self.edge_json(false, edge);
             fields.insert("repeated".into(), repeated.into());
@@ -1262,12 +1241,11 @@ impl Analysis {
                 hex_alt(i64::from(pc))
             )
         };
-        let mut seen = BTreeSet::new();
-        let mut shown = vec![entry];
+        let mut shown = BTreeSet::from([entry]);
         let callees = if depth == 0 {
             Vec::new()
         } else {
-            self.tree(depth, entry, &mut seen, &mut shown)
+            self.tree(depth, entry, &mut shown)
         };
         let unresolved: BTreeSet<Pc> = shown
             .iter()
@@ -1320,12 +1298,9 @@ struct Matcher {
     matches: Box<dyn Fn(&Reference) -> bool>,
 }
 
-fn fold_range(lo: i64, hi: i64) -> (i64, i64) {
-    if lo >= 0x400000 && hi < 0x440000 {
-        (canonical(lo), canonical(hi))
-    } else {
-        (lo, hi)
-    }
+/// A byte in the lower work RAM bank has an alias 128 KiB above it.
+fn mirrored_overlap((lo, hi): (i64, i64), (start, end): (i64, i64)) -> bool {
+    lo.max(0x400000).max(start - 0x20000) <= hi.min(0x41ffff).min(end - 0x20000)
 }
 
 fn signed_offset(text: &str) -> Result<i64> {
@@ -1344,10 +1319,11 @@ fn overlaps(lo: i64, hi: i64, reference: &Reference) -> bool {
         None => false,
         Some(target) => {
             let size = i64::from(reference.size).max(1);
-            let first = canonical(i64::from(target));
+            let first = i64::from(target);
             let last = first + size - 1;
-            let (lo, hi) = fold_range(lo, hi);
-            last >= lo && first <= hi
+            (last >= lo && first <= hi)
+                || mirrored_overlap((lo, hi), (first, last))
+                || mirrored_overlap((first, last), (lo, hi))
         }
     }
 }

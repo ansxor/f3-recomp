@@ -103,7 +103,10 @@ pub fn run_fast_boot(
                 result.complete = true;
                 break;
             }
-            crate::input::apply_local_inputs(machine, &[0; crate::input::LOCAL_PLAYER_COUNT]);
+            f3rt_input::input::apply_local_inputs(
+                machine,
+                &[0; f3rt_input::input::LOCAL_PLAYER_COUNT],
+            );
             if !machine.run_frame()? {
                 return Err(format!("CPU halted at {}", machine.cpu.pc));
             }
@@ -172,7 +175,7 @@ pub fn run_fast_boot(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::fixture;
+    use f3rt_input::fixture;
     use std::path::Path;
     use std::sync::atomic::{AtomicU64, Ordering};
 

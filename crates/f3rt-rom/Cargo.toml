@@ -1,0 +1,13 @@
+[package]
+name = "f3rt-rom"
+version = "0.1.0"
+edition = "2024"
+description = "Taito F3 ROM manifest and validated ROM-set loader"
+
+[dependencies]
+f3rt-machine = { path = "../f3rt-machine" }
+f3rt-video = { path = "../f3rt-video" }
+sha1-checked = { version = "0.10", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -17,7 +17,7 @@ def main() -> int:
         "--musashi",
         type=Path,
         default=None,
-        help="Path to Musashi source directory containing m68k.h (searched if omitted)",
+        help="Path to Musashi source directory containing m68k.h (defaults to the bundled core)",
     )
     parser.add_argument(
         "--output",

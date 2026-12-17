@@ -1,222 +1,128 @@
-//! C++ runtime boundary for the Rust frontend driver.
-//!
-//! The C++ shell owns a concrete `f3rt::rust_frontend::FrontendHost` (generated game data, ROM
-//! loading, the profile session and the independent FDP oracle) and hands it to [`run_frontend`] /
-//! [`run_motion`]. Everything else — CLI, settings, fast boot, emulation, window, UI, presentation
-//! — lives in `f3rt-frontend`. Netplay stays intentionally disabled.
+//! Native Rust frontend host, executable entry point, and motion host.
 
+use std::ffi::{CStr, c_char};
 use std::path::Path;
-use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use f3rt_frontend::app::{FrontendHost as AppHost, FrontendOracle, LoadedRomSet};
 use f3rt_frontend::fast_boot::GameBoot;
+use f3rt_frontend::oracle::OracleVerifier;
 use f3rt_machine::Machine;
-use f3rt_machine::machine::{InputConfig, MachineConfig};
-use f3rt_sprites::groups::{
-    SpriteGroupReset as RSpriteGroupReset, SpriteGroupWrite as RSpriteGroupWrite,
-};
-use f3rt_video::config::{
-    NATIVE_WIDTH, PixelFormat as RVPixelFormat, SpriteList as RVSpriteList,
-    VideoConfig as RVideoConfig,
-};
-use f3rt_video::game::SceneSnapshot as RSceneSnapshot;
+use f3rt_machine::cpu_abi::F3Cpu;
+use f3rt_sprites::enhancements::{EnhancementStage, VideoBackend as SpriteBackend};
+use f3rt_video::config::VideoConfig;
+use f3rt_video::game::enhancements::RenderEnhancements;
+use f3rt_video::game::flicker_hold::{FlickerFollow, FlickerHoldConfig};
 
-use crate::video::RenderEnhancements;
+pub type RegisterGenerated = unsafe extern "C" fn(*mut F3Cpu) -> i32;
 
-#[cxx::bridge(namespace = "f3rt::rust_frontend")]
-mod ffi {
-    /// `f3rt::VideoConfig`.
-    struct VideoConfig {
-        rotation: u32,
-        sprite_lag: u32,
-        visible_y: u32,
-        visible_height: u32,
-        extend: bool,
-        extended_alt_maps: bool,
-        full_resolution_alt_maps: bool,
-    }
+pub struct GameBootSpec {
+    pub complete: fn(&Machine) -> bool,
+    pub frame_limit: u32,
+}
 
-    /// `f3rt::RomSet` plus the generated host's preference directory.
-    struct FrontendRomSet {
-        name: String,
-        video: VideoConfig,
-        pref_dir: String,
-        dial: bool,
-        six_button: bool,
-        sound_bankswitch: bool,
-        sound_driver_layout: u8,
-        main: Vec<u8>,
-        sprites: Vec<u8>,
-        sprites_hi: Vec<u8>,
-        tiles: Vec<u8>,
-        tiles_hi: Vec<u8>,
-        sound: Vec<u8>,
-        samples: Vec<u8>,
-        factory_eeprom: Vec<u8>,
-    }
+#[cfg(f3_has_boot)]
+mod game_boot {
+    include!(env!("F3RT_BOOT_RS"));
+}
 
-    /// `f3rt::SpriteGroupWrite`.
-    struct SpriteGroupWrite {
-        pc: u32,
-        base: u8,
-        lane: u8,
-        group_class: u8,
-        shift: u8,
-        x_offset: u16,
-        y_offset: u16,
-    }
-
-    /// `f3rt::SpriteGroupReset`.
-    struct SpriteGroupReset {
-        pc: u32,
-        base: u8,
-        pad: u8,
-        offset: u16,
-    }
-
-    // SAFETY: the C++ host implements these signatures and borrows Rust slices only during
-    // each call. SyncHost holds the pinned host exclusively until the scoped frontend returns.
-    unsafe extern "C++" {
-        include!("f3rt/bridge_frontend_host.hpp");
-
-        type FrontendHost;
-
-        // The C++ struct carries plain config fields with these names, so the methods are
-        // declared under distinct C++ names.
-        #[cxx_name = "default_set_value"]
-        fn default_set(&self) -> String;
-        #[cxx_name = "default_rom_dir_value"]
-        fn default_rom_dir(&self) -> String;
-        #[cxx_name = "build_identity_value"]
-        fn build_identity(&self) -> String;
-        fn list_enhancements(&self) -> String;
-        fn load_roms(&self, rom_dir: &str, set: &str) -> Result<FrontendRomSet>;
-        fn register_generated(&self, cpu_addr: usize) -> Result<bool>;
-        fn make_render_enhancements(
-            &self,
-            overrides: &[String],
-            gpu_backend: bool,
-        ) -> Result<usize>;
-        fn sprite_groups_full_detail(
-            &self,
-            overrides: &[String],
-            gpu_backend: bool,
-        ) -> Result<bool>;
-        fn sprite_group_writes(&self) -> Vec<SpriteGroupWrite>;
-        fn sprite_group_resets(&self) -> Vec<SpriteGroupReset>;
-        fn has_game_boot(&self) -> bool;
-        fn game_boot_frame_limit(&self) -> u32;
-        fn game_boot_complete(&self, cpu_addr: usize, ram: &[u8]) -> bool;
-        fn profile_configure(
-            self: Pin<&mut FrontendHost>,
-            main_rom: &[u8],
-            sound_rom: &[u8],
-            profile_out: &str,
-            watch_log: &str,
-            watch_entries: &[u32],
-            indirect_log: &str,
-        ) -> Result<()>;
-        fn profile_tick(self: Pin<&mut FrontendHost>);
-        fn profile_frame(self: Pin<&mut FrontendHost>, frame: u64);
-        fn profile_flush(self: Pin<&mut FrontendHost>);
-        fn oracle_init(
-            self: Pin<&mut FrontendHost>,
-            sprites: &[u8],
-            sprites_hi: &[u8],
-            tiles: &[u8],
-            tiles_hi: &[u8],
-            video: &VideoConfig,
-        ) -> bool;
-        fn oracle_reset(self: Pin<&mut FrontendHost>);
-        fn oracle_step(
-            self: Pin<&mut FrontendHost>,
-            palette: &[u8],
-            graphics: &[u8],
-            control: &[u8],
-            out_pixels: &mut [u32],
-        );
-    }
-
-    extern "Rust" {
-        fn run_frontend(args: &[String], host: Pin<&mut FrontendHost>) -> i32;
-        fn run_motion(args: &[String], host: Pin<&mut FrontendHost>) -> i32;
+#[cfg(not(f3_has_boot))]
+mod game_boot {
+    pub fn boot() -> Option<super::GameBootSpec> {
+        None
     }
 }
 
-struct HostBorrow<'a>(Pin<&'a mut ffi::FrontendHost>);
-
-// SAFETY: generated host methods may run on the presenter or the emulation worker. The exclusive
-// borrow outlives both, and every access, including the boot predicate, takes the same mutex.
-unsafe impl Send for HostBorrow<'_> {}
-
-struct SyncHost<'a> {
-    host: Mutex<HostBorrow<'a>>,
-    roms: Mutex<Option<Arc<OracleRoms>>>,
+pub struct FrontendHost {
     default_set: String,
     default_rom_dir: String,
     build_identity: String,
+    register: Option<RegisterGenerated>,
+    profile: Mutex<Option<crate::profile::ProfileSession>>,
 }
 
-impl<'a> SyncHost<'a> {
-    fn new(host: Pin<&'a mut ffi::FrontendHost>) -> Self {
-        let reference = host.as_ref().get_ref();
-        let default_set = reference.default_set();
-        let default_rom_dir = reference.default_rom_dir();
-        let build_identity = reference.build_identity();
+impl FrontendHost {
+    pub fn new(
+        default_set: String,
+        default_rom_dir: String,
+        build_identity: String,
+        register: Option<RegisterGenerated>,
+    ) -> Self {
         Self {
-            host: Mutex::new(HostBorrow(host)),
-            roms: Mutex::new(None),
             default_set,
             default_rom_dir,
             build_identity,
+            register,
+            profile: Mutex::new(None),
         }
     }
 
-    fn with_ref<T>(&self, f: impl FnOnce(&ffi::FrontendHost) -> T) -> T {
-        let guard = self.host.lock().expect("frontend host lock");
-        f(guard.0.as_ref().get_ref())
+    #[cfg(any(feature = "tools", feature = "gpu"))]
+    pub(crate) fn registered_machine(&self, rom_dir: &Path, set: &str) -> Result<Machine, String> {
+        if rom_dir.as_os_str().is_empty() {
+            return Err("ROM directory must be specified".into());
+        }
+        let mut machine = Machine::new(self.load_roms(rom_dir, set)?.config)?;
+        self.register_generated(&mut machine)?;
+        Ok(machine)
     }
 
-    fn with_mut<T>(&self, f: impl FnOnce(Pin<&mut ffi::FrontendHost>) -> T) -> T {
-        let mut guard = self.host.lock().expect("frontend host lock");
-        f(guard.0.as_mut())
-    }
-}
-
-/// Raw video ROM regions kept for the FDP oracle; `Machine::new` drops them after decoding.
-struct OracleRoms {
-    sprites: Vec<u8>,
-    sprites_hi: Vec<u8>,
-    tiles: Vec<u8>,
-    tiles_hi: Vec<u8>,
-}
-
-fn video_config(value: &ffi::VideoConfig) -> RVideoConfig {
-    RVideoConfig {
-        rotation: value.rotation,
-        sprite_lag: value.sprite_lag,
-        visible_y: value.visible_y,
-        visible_height: value.visible_height,
-        extend: value.extend,
-        extended_alt_maps: value.extended_alt_maps,
-        full_resolution_alt_maps: value.full_resolution_alt_maps,
+    fn with_profile(&self, f: impl FnOnce(&mut crate::profile::ProfileSession)) {
+        let mut guard = self.profile.lock().expect("profile session lock");
+        if let Some(session) = guard.as_mut() {
+            f(session);
+        }
     }
 }
 
-fn out_video_config(value: &RVideoConfig) -> ffi::VideoConfig {
-    ffi::VideoConfig {
-        rotation: value.rotation,
-        sprite_lag: value.sprite_lag,
-        visible_y: value.visible_y,
-        visible_height: value.visible_height,
-        extend: value.extend,
-        extended_alt_maps: value.extended_alt_maps,
-        full_resolution_alt_maps: value.full_resolution_alt_maps,
+fn game_enhancements(
+    overrides: &[String],
+) -> Result<f3rt_sprites::enhancements::EnhancementSet, String> {
+    let mut set = f3rt_sprites::config::game_enhancements();
+    for setting in overrides {
+        set.override_setting(setting)?;
     }
+    Ok(set)
 }
 
-impl AppHost for SyncHost<'_> {
+pub(crate) fn render_enhancements(
+    set: &f3rt_sprites::EnhancementSet,
+    gpu_backend: bool,
+    video: &VideoConfig,
+) -> RenderEnhancements {
+    let backend = if gpu_backend {
+        SpriteBackend::Gpu
+    } else {
+        SpriteBackend::Cpu
+    };
+    let plan = set.render_plan(backend, video.visible_y as i32, video.visible_height as i32);
+    let mut stages = RenderEnhancements::new(plan.game_frame_counter);
+    for stage in plan.stages {
+        match stage {
+            EnhancementStage::FullDetail {
+                visible_y,
+                visible_height,
+            } => {
+                stages.push_full_detail(visible_y, visible_height);
+            }
+            EnhancementStage::FlickerHold(hold) => {
+                stages.push_flicker_hold(FlickerHoldConfig {
+                    name: hold.name,
+                    group_class: hold.group_class,
+                    anchor_class: hold.anchor_class,
+                    period: hold.period,
+                    follow: match hold.follow {
+                        f3rt_sprites::config::Follow::SelfFollow => FlickerFollow::SelfFollow,
+                        f3rt_sprites::config::Follow::Anchor => FlickerFollow::Anchor,
+                    },
+                });
+            }
+        }
+    }
+    stages
+}
+
+impl AppHost for FrontendHost {
     fn default_set(&self) -> &str {
         &self.default_set
     }
@@ -230,43 +136,26 @@ impl AppHost for SyncHost<'_> {
     }
 
     fn load_roms(&self, rom_dir: &Path, set: &str) -> Result<LoadedRomSet, String> {
-        let roms = self
-            .with_ref(|host| host.load_roms(&rom_dir.to_string_lossy(), set))
-            .map_err(|error| error.to_string())?;
-        let assets = Arc::new(OracleRoms {
-            sprites: roms.sprites.clone(),
-            sprites_hi: roms.sprites_hi.clone(),
-            tiles: roms.tiles.clone(),
-            tiles_hi: roms.tiles_hi.clone(),
-        });
-        *self.roms.lock().expect("frontend rom cache lock") = Some(assets);
-        Ok(LoadedRomSet {
-            config: MachineConfig {
-                name: roms.name,
-                video: video_config(&roms.video),
-                input: InputConfig {
-                    dial: roms.dial,
-                    six_button: roms.six_button,
-                },
-                sound_bankswitch: roms.sound_bankswitch,
-                sound_driver_layout: roms.sound_driver_layout,
-                main: roms.main,
-                sprites: roms.sprites,
-                sprites_hi: roms.sprites_hi,
-                tiles: roms.tiles,
-                tiles_hi: roms.tiles_hi,
-                sound: roms.sound,
-                samples: roms.samples,
-                factory_eeprom: roms.factory_eeprom,
-            },
-            pref_dir: roms.pref_dir,
-        })
+        if self.register.is_some() && set != self.default_set {
+            return Err(format!(
+                "This generated executable requires {}",
+                self.default_set
+            ));
+        }
+        let (config, pref_dir) = f3rt_rom::load(rom_dir, set)?.into_machine_config();
+        Ok(LoadedRomSet { config, pref_dir })
     }
 
     fn register_generated(&self, m: &mut Machine) -> Result<(), String> {
-        let cpu = f3rt_machine::cpu_abi::cpu_ptr(&mut *m) as usize;
-        self.with_ref(|host| host.register_generated(cpu))
-            .map_err(|error| error.to_string())?;
+        let Some(register) = self.register else {
+            return Err("This binary was built without F3_GENERATED_DIR".to_owned());
+        };
+        let cpu = f3rt_machine::cpu_abi::cpu_ptr(&mut *m);
+        // SAFETY: the launcher supplies a C function accepting the live machine CPU.
+        if unsafe { register(cpu) } == 0 {
+            let detail = m.take_last_error();
+            return Err(detail.unwrap_or_else(|| "Generated block registration failed".to_owned()));
+        }
         Ok(())
     }
 
@@ -276,18 +165,10 @@ impl AppHost for SyncHost<'_> {
         enhancement_overrides: &[String],
         gpu_backend: bool,
     ) -> Result<(), String> {
-        let handle = self
-            .with_ref(|host| host.make_render_enhancements(enhancement_overrides, gpu_backend))
-            .map_err(|error| error.to_string())?;
-        let enhancements: Option<Box<dyn f3rt_video::game::SpriteEnhancements>> = if handle == 0 {
-            None
-        } else {
-            // SAFETY: the handle came from `make_render_enhancements` and is consumed once.
-            let boxed = unsafe { Box::from_raw(handle as *mut RenderEnhancements) };
-            Some(Box::new(boxed.into_inner()))
-        };
         let video = m.roms.video;
-        m.install_game_video(video, enhancements);
+        let set = game_enhancements(enhancement_overrides)?;
+        let stages = render_enhancements(&set, gpu_backend, &video);
+        m.install_game_video(video, Some(Box::new(stages)));
         Ok(())
     }
 
@@ -295,82 +176,35 @@ impl AppHost for SyncHost<'_> {
         &self,
         m: &mut Machine,
         enhancement_overrides: &[String],
-        gpu_backend: bool,
+        _gpu_backend: bool,
     ) {
-        let writes = self.with_ref(ffi::FrontendHost::sprite_group_writes);
-        if writes.is_empty() {
+        let table = f3rt_sprites::config::game_sprite_group_table();
+        if table.writes.is_empty() {
             return;
         }
-        let resets = self.with_ref(ffi::FrontendHost::sprite_group_resets);
-        let full_detail = self
-            .with_ref(|host| host.sprite_groups_full_detail(enhancement_overrides, gpu_backend))
+        let full_detail = game_enhancements(enhancement_overrides)
+            .map(|set| set.full_detail_enabled())
             .unwrap_or(false);
-        let writes: Vec<RSpriteGroupWrite> = writes
-            .iter()
-            .map(|write| RSpriteGroupWrite {
-                pc: write.pc,
-                base: write.base,
-                lane: write.lane,
-                group_class: write.group_class,
-                shift: write.shift,
-                x_offset: write.x_offset,
-                y_offset: write.y_offset,
-            })
-            .collect();
-        let resets: Vec<RSpriteGroupReset> = resets
-            .iter()
-            .map(|reset| RSpriteGroupReset {
-                pc: reset.pc,
-                base: reset.base,
-                offset: reset.offset,
-            })
-            .collect();
-        m.install_sprite_tracker(&writes, &resets, full_detail);
+        m.install_sprite_tracker(table.writes, table.resets, full_detail);
     }
 
     fn game_boot(&self) -> Option<GameBoot<'_>> {
-        if !self.with_ref(ffi::FrontendHost::has_game_boot) {
-            return None;
-        }
-        let frame_limit = self.with_ref(ffi::FrontendHost::game_boot_frame_limit);
+        let spec = game_boot::boot()?;
         Some(GameBoot {
-            complete: Box::new(|machine| {
-                self.with_ref(|host| {
-                    host.game_boot_complete(machine.cpu.as_ptr() as usize, &machine.ram[..])
-                })
-            }),
-            frame_limit,
+            complete: Box::new(spec.complete),
+            frame_limit: spec.frame_limit,
         })
     }
 
     fn create_oracle(&self, m: &Machine) -> Option<Box<dyn FrontendOracle + Send + '_>> {
-        let roms = self.roms.lock().expect("frontend rom cache lock").clone()?;
-        let video = out_video_config(&m.roms.video);
-        let initialized = self.with_mut(|host| {
-            host.oracle_init(
-                &roms.sprites,
-                &roms.sprites_hi,
-                &roms.tiles,
-                &roms.tiles_hi,
-                &video,
-            )
-        });
-        if !initialized {
-            return None;
-        }
-        let pixels = NATIVE_WIDTH as usize * m.roms.video.visible_height as usize;
-        Some(Box::new(Oracle {
-            host: self,
-            oracle_pixels: vec![0; pixels],
-            composite: vec![0; pixels],
-            height: m.roms.video.visible_height,
-            frames: 0,
-            mismatches: 0,
-        }))
+        Some(Box::new(OracleVerifier::new(
+            &m.graphics_assets,
+            &m.roms.video,
+        )))
     }
 
     fn list_enhancements(&self) -> String {
-        self.with_ref(ffi::FrontendHost::list_enhancements)
+        f3rt_sprites::config::game_enhancements().list()
     }
 
     fn profile_configure(
@@ -381,46 +215,49 @@ impl AppHost for SyncHost<'_> {
         watch_entries: &[u32],
         indirect_log: &Path,
     ) -> Result<(), String> {
-        let profile_out = profile_out.to_string_lossy();
-        let watch_log = watch_log.to_string_lossy();
-        let indirect_log = indirect_log.to_string_lossy();
-        self.with_mut(|host| {
-            host.profile_configure(
-                &m.roms.main,
-                &m.roms.sound,
-                &profile_out,
-                &watch_log,
-                watch_entries,
-                &indirect_log,
-            )
-        })
-        .map_err(|error| error.to_string())
+        let mut session = crate::profile::ProfileSession::default();
+        session.configure(
+            &m.roms.main,
+            &m.roms.sound,
+            profile_out,
+            watch_log,
+            watch_entries,
+            indirect_log,
+        )?;
+        *self.profile.lock().expect("profile session lock") = Some(session);
+        Ok(())
     }
 
     fn profile_tick(&self) {
-        self.with_mut(ffi::FrontendHost::profile_tick);
+        self.with_profile(|session| {
+            if let Err(error) = session.tick() {
+                eprintln!("PROFILE FLUSH FAILED: {error}");
+            }
+        });
     }
 
     fn profile_frame(&self, frame: u64) {
-        self.with_mut(|host| host.profile_frame(frame));
+        self.with_profile(|session| session.frame(frame));
     }
 
     fn profile_flush(&self) {
-        self.with_mut(ffi::FrontendHost::profile_flush);
+        self.with_profile(|session| {
+            if let Err(error) = session.flush() {
+                eprintln!("PROFILE FLUSH FAILED: {error}");
+            }
+        });
     }
 }
 
 #[cfg(feature = "gpu")]
-impl f3rt_frontend::motion::MotionHost for SyncHost<'_> {
+impl f3rt_frontend::motion::MotionHost for FrontendHost {
     fn create_strict_machine(
         &self,
         rom_dir: &Path,
         set: &str,
         game_video: bool,
     ) -> Result<Machine, String> {
-        let loaded = AppHost::load_roms(self, rom_dir, set)?;
-        let mut machine = Machine::new(loaded.config)?;
-        AppHost::register_generated(self, &mut machine)?;
+        let mut machine = self.registered_machine(rom_dir, set)?;
         if game_video {
             AppHost::install_game_video(self, &mut machine, &[], true)?;
         }
@@ -444,139 +281,80 @@ impl f3rt_frontend::motion::MotionHost for SyncHost<'_> {
     }
 }
 
-/// Independent FDP oracle driven through the C++ `Video` and compared in Rust.
-struct Oracle<'host, 'cpp> {
-    host: &'host SyncHost<'cpp>,
-    oracle_pixels: Vec<u32>,
-    composite: Vec<u32>,
-    height: u32,
-    frames: u64,
-    mismatches: u64,
+unsafe fn c_string(pointer: *const c_char) -> String {
+    if pointer.is_null() {
+        return String::new();
+    }
+    // SAFETY: non-null pointers come from NUL-terminated C strings owned by the launcher.
+    unsafe { CStr::from_ptr(pointer) }
+        .to_string_lossy()
+        .into_owned()
 }
 
-impl FrontendOracle for Oracle<'_, '_> {
-    fn step(&mut self, m: &mut Machine) {
-        let palette = &m.palette[..];
-        let graphics = &m.graphics[..];
-        let control = &m.control[..];
-        self.host
-            .with_mut(|host| host.oracle_step(palette, graphics, control, &mut self.oracle_pixels));
-    }
+unsafe fn arguments(argc: i32, argv: *const *const c_char) -> Vec<String> {
+    (0..argc)
+        .map(|index| {
+            // SAFETY: the launcher supplied argc valid, NUL-terminated strings.
+            unsafe { c_string(*argv.add(index as usize)) }
+        })
+        .collect()
+}
 
-    fn oracle_pixels(&self) -> &[u32] {
-        &self.oracle_pixels
-    }
+#[cfg(feature = "tools")]
+/// # Safety
+/// `argv` must hold `argc` valid C strings. A supplied callback must implement
+/// `f3_generated_register` for the lifetime of the tool.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn f3rt_tool_main(
+    argc: i32,
+    argv: *const *const c_char,
+    register: Option<RegisterGenerated>,
+) -> i32 {
+    // SAFETY: the launcher forwards main's argument vector without modification.
+    let args = unsafe { arguments(argc, argv) };
+    let default_dir = option_env!("F3RT_DEFAULT_ROM_DIR").unwrap_or_default();
+    let rom_dir = if cfg!(feature = "rom-tests") && args.get(1).is_some_and(|arg| arg == "rom-test")
+    {
+        std::env::var("F3_ROM_DIR").unwrap_or_else(|_| default_dir.into())
+    } else {
+        default_dir.into()
+    };
+    let host = FrontendHost::new(
+        option_env!("F3RT_DEFAULT_SET").unwrap_or_default().into(),
+        rom_dir,
+        String::new(),
+        register,
+    );
+    crate::tool::run(&args, &host)
+}
 
-    fn compare_layers(
-        &mut self,
-        m: &mut Machine,
-        frame: u64,
-        layer_mask: u32,
-    ) -> Result<(), String> {
-        let _ = (m, frame, layer_mask);
-        Ok(())
-    }
-
-    fn compare_composite(
-        &mut self,
-        snapshot: &RSceneSnapshot,
-        m: &Machine,
-        frame: u64,
-    ) -> Result<(), String> {
-        let tile_rows = f3rt_video::game::indexed_compositor::TileRowTable::new(
-            m.graphics_assets.playfield_tiles(),
-        );
-        let mut scratch = f3rt_video::game::indexed_compositor::IndexedScratch::new();
-        snapshot.compose(
-            f3rt_video::game::indexed_compositor::IndexedOutput {
-                pixels: &mut self.composite,
-                layout: f3rt_video::game::indexed_compositor::IndexedLayout {
-                    stride: NATIVE_WIDTH as usize,
-                    format: RVPixelFormat::Argb8888,
-                },
-            },
-            0,
-            f3rt_video::game::indexed_compositor::IndexedTiles {
-                playfield_rows: &tile_rows,
-                playfield_pixels: m.graphics_assets.playfield_tiles(),
-                sprite_pixels: m.graphics_assets.sprite_tiles(),
-            },
-            &mut scratch,
-            RVSpriteList::Canonical,
-            f3rt_video::game::indexed_compositor::RowExecution::default(),
-        )?;
-        let mut count = 0u64;
-        let mut first = 0usize;
-        for (index, (game, oracle)) in self
-            .composite
-            .iter()
-            .zip(self.oracle_pixels.iter())
-            .enumerate()
-        {
-            if game == oracle {
-                continue;
-            }
-            if count == 0 {
-                first = index;
-            }
-            count += 1;
-        }
-        self.frames += 1;
-        self.mismatches += count;
-        if count == 0 {
-            return Ok(());
-        }
-        let width = NATIVE_WIDTH as usize;
-        Err(format!(
-            "Game composite frame {frame}: {count} RGB pixel mismatches; first ({},{}) game=0x{:x} oracle=0x{:x}",
-            first % width,
-            first / width,
-            self.composite[first],
-            self.oracle_pixels[first]
-        ))
-    }
-
-    fn report(&self) -> String {
-        if self.frames == 0 {
-            return String::new();
-        }
-        let pixels = NATIVE_WIDTH as u64 * u64::from(self.height);
-        format!(
-            "VIDEO layer=composite domain={}x{}-RGB sampled_frames={} compared_pixels={} pixel_mismatches={}\n",
-            NATIVE_WIDTH,
-            self.height,
-            self.frames,
-            self.frames * pixels,
-            self.mismatches
+/// # Safety
+/// `argv` must point to `argc` valid C strings; `set`, `rom_dir` and `identity` must be valid
+/// C strings or null; `register` must be a valid C function implementing `f3_generated_register`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn f3rt_main(
+    argc: i32,
+    argv: *const *const c_char,
+    set: *const c_char,
+    rom_dir: *const c_char,
+    identity: *const c_char,
+    register: unsafe extern "C" fn(*mut F3Cpu) -> i32,
+) -> i32 {
+    // SAFETY: C main passes the arguments after the executable name and static build strings.
+    let args = unsafe { arguments(argc, argv) };
+    let host = unsafe {
+        FrontendHost::new(
+            c_string(set),
+            c_string(rom_dir),
+            c_string(identity),
+            Some(register),
         )
-    }
-
-    fn reset(&mut self) {
-        self.host.with_mut(|host| host.oracle_reset());
-        self.frames = 0;
-        self.mismatches = 0;
-    }
-}
-
-fn run_frontend(args: &[String], host: Pin<&mut ffi::FrontendHost>) -> i32 {
-    let sync = SyncHost::new(host);
-    match f3rt_frontend::app::run_frontend(&sync, args) {
+    };
+    match f3rt_frontend::app::run_frontend(&host, &args) {
         Ok(()) => 0,
         Err(error) => {
             eprintln!("f3rt: {error}");
             1
         }
     }
-}
-
-#[cfg(feature = "gpu")]
-fn run_motion(args: &[String], host: Pin<&mut ffi::FrontendHost>) -> i32 {
-    let sync = SyncHost::new(host);
-    f3rt_frontend::motion::cmd_motion(args, &sync)
-}
-
-#[cfg(not(feature = "gpu"))]
-fn run_motion(_args: &[String], _host: Pin<&mut ffi::FrontendHost>) -> i32 {
-    eprintln!("motion needs a build with F3RT_SDL=ON and F3RT_GPU=ON");
-    2
 }

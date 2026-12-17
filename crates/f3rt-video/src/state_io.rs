@@ -310,7 +310,7 @@ pub struct CanonicalGameVideoHeader {
     pub sprite_reg_bank: u8,
 }
 
-// Packed snapshot layout pins: a size change means the on-disk/netplay snapshot format changed.
+// Packed snapshot layout pins: a size change means the on-disk snapshot format changed.
 const _: () = assert!(size_of::<CanonicalSceneSprite>() == 19);
 const _: () = assert!(size_of::<CanonicalSceneLayer>() == 8);
 const _: () = assert!(size_of::<CanonicalScenePlayfield>() == 27);

@@ -2,7 +2,7 @@
 name = "f3rt-abi"
 version = "0.1.0"
 edition = "2024"
-description = "Links the Rust runtime crates (audio, eeprom) into one staticlib for the C++ runtime"
+description = "F3 runtime entry points for generated C programs and optional host tools"
 
 [lib]
 name = "f3rt_abi"
@@ -10,17 +10,30 @@ crate-type = ["staticlib"]
 
 [features]
 default = []
+tools = ["dep:base64", "dep:f3rt-input", "dep:libc", "dep:png", "dep:serde_json"]
+rom-tests = ["tools"]
 sdl = ["f3rt-frontend/sdl"]
 gpu = ["sdl", "dep:sdl3-sys", "f3rt-video/gpu", "f3rt-frontend/gpu"]
-trace_stacked_sr = ["f3rt-machine/trace_stacked_sr"]
+trace_stacked_sr = ["f3rt-machine/trace_stacked_sr", "f3rt-frontend/trace_stacked_sr"]
 profile_slim = ["f3rt-machine/profile_slim"]
+profile_instrument = []
 
 [dependencies]
 f3rt-audio = { path = "../f3rt-audio" }
 f3rt-eeprom = { path = "../f3rt-eeprom" }
+f3rt-fdp = { path = "../f3rt-fdp" }
 f3rt-frontend = { path = "../f3rt-frontend" }
+f3rt-input = { path = "../f3rt-input", optional = true }
 f3rt-machine = { path = "../f3rt-machine" }
+f3rt-rom = { path = "../f3rt-rom" }
 f3rt-sprites = { path = "../f3rt-sprites" }
 f3rt-video = { path = "../f3rt-video" }
-cxx = "1.0"
+base64 = { version = "0.22", optional = true }
+libc = { version = "0.2", optional = true }
+png = { version = "0.17", optional = true }
+serde_json = { version = "1", optional = true }
 sdl3-sys = { version = "0.7.3", optional = true, default-features = false, features = ["no-link"] }
+
+[dev-dependencies]
+f3rt-input = { path = "../f3rt-input", features = ["fixture"] }
+proptest = { version = "1", default-features = false, features = ["std"] }
